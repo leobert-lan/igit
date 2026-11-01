@@ -3748,6 +3748,16 @@ func cmdLsByTag(ctx *appCtx, a args) int {
 		}
 	}
 
+	// 终端交互环境：启动 Bubble Tea 响应式 TUI（光标导航、空格多选与焦点切换）
+	if isTerminal(os.Stdin) && (ctx == nil || ctx.pipeScanner == nil) {
+		return runLsByTagTUI(ctx, pool, activeTags)
+	}
+
+	// 管道模式、单元测试或非 TTY 环境：回退为标准行输入 REPL
+	return textLsByTag(ctx, a, pool, activeTags)
+}
+
+func textLsByTag(ctx *appCtx, a args, pool []*state.Repo, activeTags []string) int {
 	for {
 		matched, facets := aggregateByTags(pool, activeTags)
 
