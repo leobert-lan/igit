@@ -55,8 +55,9 @@ func openGUIFromREPL(ctx *appCtx, scopeExpr, grepQuery string, regex bool) int {
 	if started {
 		fmt.Printf("GUI 已启动: http://%s\n", srv.Addr())
 	}
+	fmt.Printf("打开链接: %s\n", targetURL)
 	if err := gui.OpenBrowser(targetURL); err != nil {
-		fmt.Printf("请手动在浏览器打开: %s\n", targetURL)
+		fmt.Printf("自动打开浏览器失败，请手动访问上述链接 (%v)\n", err)
 	}
 	return 0
 }
@@ -83,6 +84,7 @@ func cmdGui(ctx *appCtx, a args) int {
 			return 0
 		}
 		fmt.Printf("GUI 运行中: http://%s\n", ctx.guiSrv.Addr())
+		fmt.Printf("打开链接: %s\n", ctx.guiSrv.URL("", "", false, ""))
 		return 0
 	}
 
@@ -112,12 +114,11 @@ func cmdGui(ctx *appCtx, a args) int {
 		} else {
 			fmt.Printf("GUI 运行中: http://%s\n", srv.Addr())
 		}
+		fmt.Printf("打开链接: %s\n", targetURL)
 		if !noOpen {
 			if err := gui.OpenBrowser(targetURL); err != nil {
-				fmt.Printf("请手动打开: %s\n", targetURL)
+				fmt.Printf("自动打开浏览器失败，请手动访问上述链接 (%v)\n", err)
 			}
-		} else {
-			fmt.Printf("入口地址: %s\n", targetURL)
 		}
 		return 0
 	}
@@ -125,12 +126,11 @@ func cmdGui(ctx *appCtx, a args) int {
 	// 独立命令模式: 前台阻塞至 Ctrl+C
 	defer ctx.stopGUI()
 	fmt.Printf("igit GUI 运行中: http://%s\n", srv.Addr())
+	fmt.Printf("打开链接: %s\n", targetURL)
 	if !noOpen {
 		if err := gui.OpenBrowser(targetURL); err != nil {
-			fmt.Printf("请手动打开: %s\n", targetURL)
+			fmt.Printf("自动打开浏览器失败，请手动访问上述链接 (%v)\n", err)
 		}
-	} else {
-		fmt.Printf("入口地址: %s\n", targetURL)
 	}
 	fmt.Println("按 Ctrl+C 停止服务。")
 
