@@ -187,7 +187,7 @@ export function renderTabBranches(body, detail, ctx) {
   body.querySelector('#gStashPushBtn').onclick = () => openStashPushModal(r, ctx);
   const stHeadBtn = body.querySelector('#gStashHeadBtn');
   if (stHeadBtn) stHeadBtn.onclick = () => openStashPushModal(r, ctx);
-  body.querySelector('#gNewTagBtn').onclick = () => openCreateTagModal(r, ctx);
+  body.querySelector('#gNewTagBtn').onclick = () => openCreateTagModal(r, ctx, '', '', remotes);
 
   // Branch actions
   body.querySelectorAll('.r-co-local').forEach(btn => {
@@ -770,13 +770,15 @@ async function openStashDiffModal(repoId, ref) {
   }
 }
 
-function openCreateTagModal(r, ctx) {
+export function openCreateTagModal(r, ctx, targetRef = '', targetHint = '', remotes = []) {
   openModal(`
-    <div class="modal-head"><span>新建 Git Tag</span><button id="mX" class="mini-btn">✕</button></div>
+    <div class="modal-head"><span>打 Git Tag</span><button id="mX" class="mini-btn">✕</button></div>
     <div class="modal-body field-stack">
+      ${targetHint ? `<div class="info-box mono truncate" title="${escapeHtml(targetHint)}">目标提交: ${escapeHtml(targetHint)}</div>` : ''}
       <label class="field-label">标签名称<input id="tgName" class="field-input mono" placeholder="v1.0.0" /></label>
-      <label class="field-label">目标提交（留空指向 HEAD）<input id="tgTarget" class="field-input mono" placeholder="HEAD" /></label>
+      <label class="field-label">目标提交（留空指向 HEAD）<input id="tgTarget" class="field-input mono" value="${escapeHtml(targetRef)}" placeholder="HEAD" /></label>
       <label class="field-label">附注说明（留空创建轻量标签）<input id="tgMsg" class="field-input" placeholder="Release notes..." /></label>
+      ${remotes.length ? `<label class="chk-row"><input type="checkbox" id="tgPushNow" /><span>创建后立即推送至 <span class="mono">${escapeHtml(remotes[0].name)}</span></span></label>` : ''}
     </div>
     <div class="modal-foot">
       <button id="mC" class="btn">取消</button>
@@ -790,13 +792,20 @@ function openCreateTagModal(r, ctx) {
     const name = document.getElementById('tgName').value.trim();
     const target_ref = document.getElementById('tgTarget').value.trim();
     const message = document.getElementById('tgMsg').value.trim();
+    const pushNow = !!document.getElementById('tgPushNow')?.checked;
     if (!name) { showToast('标签名不能为空'); return; }
     const btn = document.getElementById('mO');
     btn.disabled = true;
     try {
       await api.tagCreate(r.id, { name, target_ref, message });
-      closeModal();
-      showToast(`已创建标签 ${name}`);
+      if (pushNow && remotes.length) {
+        await api.tagPush(r.id, remotes[0].name, name);
+        closeModal();
+        showToast(`已创建并推送标签 ${name}`);
+      } else {
+        closeModal();
+        showToast(`已创建标签 ${name}`);
+      }
       await ctx.reloadRepo(true);
     } catch (err) {
       showToast(err.message);

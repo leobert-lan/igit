@@ -348,6 +348,7 @@ function renderCommitInspector(container, r, ctx) {
     <button id="gCopyShaBtn" class="btn btn-xs">复制 SHA</button>
     ${canOp ? `
       <button id="gNewBrBtn" class="btn btn-xs">建分支</button>
+      <button id="gNewTagBtn" class="btn btn-xs">打 Tag</button>
       <button id="gCherryBtn" class="btn btn-xs">Cherry-pick</button>
     ` : ''}
   `;
@@ -410,6 +411,7 @@ function renderCommitInspector(container, r, ctx) {
   };
   if (canOp) {
     container.querySelector('#gNewBrBtn').onclick = () => ctx.onCommitAction('branch', info);
+    container.querySelector('#gNewTagBtn').onclick = () => ctx.onCommitAction('tag', info);
     container.querySelector('#gCherryBtn').onclick = () => ctx.onCommitAction('cherry-pick', info);
   }
   container.querySelectorAll('.g-jump-parent').forEach(btn => {

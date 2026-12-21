@@ -165,6 +165,7 @@ func TestEmbeddedAssetsServed(t *testing.T) {
 		"/components/file_tree.js",
 		"/components/graph_svg.js",
 		"/components/ignore_modal.js",
+		"/components/commit_modal.js",
 		"/views/sidebar.js",
 		"/views/workspace.js",
 		"/views/repo.js",

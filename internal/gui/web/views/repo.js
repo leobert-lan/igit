@@ -4,7 +4,8 @@ import { escapeHtml, showToast, openModal, closeModal } from '../components/ui.j
 import { resetFilesState, loadFilePreview, renderTabFiles } from './repo_files.js';
 import { resetChangesState, firstChangeTarget, loadSelectedChangeDiff, renderTabChanges } from './repo_changes.js';
 import { resetGraphState, ensureGraphLoaded, renderTabHistory } from './repo_graph.js';
-import { renderTabBranches, openCreateBranchModal } from './repo_branches.js';
+import { renderTabBranches, openCreateBranchModal, openCreateTagModal } from './repo_branches.js';
+import { openCommitModal } from '../components/commit_modal.js';
 
 let loadingRepoId = null;
 
@@ -49,6 +50,8 @@ function makeCtx(repoId, actions) {
       if (!detail) return;
       if (kind === 'branch') {
         openCreateBranchModal(detail.repo, ctx, commitInfo.sha);
+      } else if (kind === 'tag') {
+        openCreateTagModal(detail.repo, ctx, commitInfo.sha, `${commitInfo.short} · ${commitInfo.subject}`, detail.remotes || []);
       } else if (kind === 'cherry-pick') {
         openModal(`
           <div class="modal-head"><span>Cherry-pick</span><button id="mX" class="mini-btn">✕</button></div>
@@ -90,7 +93,7 @@ function makeCtx(repoId, actions) {
 export async function loadAndRenderRepo(repoId, actions, keepTab = false) {
   const switchingRepo = loadingRepoId !== repoId || !keepTab;
   loadingRepoId = repoId;
-  resetFilesState();
+  resetFilesState(keepTab && !switchingRepo);
   resetChangesState();
   resetGraphState(keepTab && !switchingRepo);
 
@@ -226,6 +229,7 @@ export function renderRepoWorkbench(actions) {
         <button id="rNextBtn" class="btn btn-xs" ${idx < 0 || idx >= totalQueue - 1 ? 'disabled' : ''}>→</button>
       </div>
       <div class="repo-bar-right">
+        <button id="rCommitTopBtn" class="btn ${chgTotal > 0 ? 'btn-primary' : ''}">${chgTotal > 0 ? `提交 ${chgTotal}` : '提交'}</button>
         <button id="rOpenBtn" class="btn">Open</button>
         <button id="rTigBtn" class="btn">Tig</button>
         <button id="rRefreshBtn" class="btn">↻ 刷新</button>
@@ -339,6 +343,7 @@ export function renderRepoWorkbench(actions) {
   document.getElementById('rBackBtn').onclick = actions.exitRepo;
   document.getElementById('rPrevBtn').onclick = () => actions.stepRepo(-1);
   document.getElementById('rNextBtn').onclick = () => actions.stepRepo(1);
+  document.getElementById('rCommitTopBtn').onclick = () => openCommitModal(detail, makeCtx(r.id, actions));
   document.getElementById('rCopyPathBtn').onclick = () => {
     if (navigator.clipboard) navigator.clipboard.writeText(r.path).catch(() => {});
     showToast('已复制路径');
