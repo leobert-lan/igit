@@ -18,10 +18,12 @@ import (
 	"grscan/internal/config"
 	"grscan/internal/export"
 	"grscan/internal/gitinfo"
+	"grscan/internal/gui"
 	"grscan/internal/pick"
 	"grscan/internal/render"
 	"grscan/internal/scan"
 	"grscan/internal/scope"
+	"grscan/internal/service"
 	"grscan/internal/state"
 	"grscan/internal/tig"
 	"grscan/internal/tree"
@@ -39,11 +41,20 @@ type appCtx struct {
 	cfgPath     string
 	stPath      string
 	state       *state.State
+	svc         *service.Service
+	guiSrv      *gui.Server
 	res         *scope.Resolved    // 当前作用域，按需解析
 	prev        *scope.Resolved    // 上一个作用域，cd - 用
 	repl        bool               // 是否处于交互会话里
 	rl          *readline.Instance // 会话内的交互式 readline 实例
 	pipeScanner *bufio.Scanner     // 管道会话模式下的 scanner
+}
+
+func (ctx *appCtx) service() *service.Service {
+	if ctx.svc == nil {
+		ctx.svc = service.New(ctx.home, ctx.cfgPath, ctx.stPath, ctx.cfg, ctx.state)
+	}
+	return ctx.svc
 }
 
 func main() {
@@ -156,6 +167,10 @@ func dispatch(ctx *appCtx, cmd string, a args) int {
 		return cmdScan(ctx, a)
 	case "list":
 		return cmdList(ctx, a)
+	case "grep":
+		return cmdGrep(ctx, a)
+	case "gui", "ui":
+		return cmdGui(ctx, a)
 	case "tree":
 		return cmdTree(ctx, a)
 	//case "set":
@@ -208,6 +223,8 @@ func dispatch(ctx *appCtx, cmd string, a args) int {
 		return cmdCommit(ctx, a)
 	case "push":
 		return cmdPush(ctx, a)
+	case "branches", "branch":
+		return cmdBranches(ctx, a)
 	default:
 		fmt.Fprintf(os.Stderr, "未知命令: %s\n\n", cmd)
 		printHelp(nil)
@@ -238,6 +255,7 @@ func runREPL(ctx *appCtx) int {
 		return replPipe(ctx, bufio.NewReader(os.Stdin))
 	}
 	defer rl.Close()
+	defer ctx.stopGUI()
 	ctx.rl = rl
 	defer func() { ctx.rl = nil }()
 
@@ -360,8 +378,20 @@ func candidates(ctx *appCtx, head, word string) []string {
 		if len(fields) >= 2 && fields[1] == "user" {
 			return matchPrefix(remoteUserCandidates(ctx), word)
 		}
+	case "branches", "branch":
+		if len(fields) == 1 && endsSpace || (len(fields) == 2 && !endsSpace) {
+			subc := []string{"list", "checkout", "co"}
+			return matchPrefix(append(subc, branchCandidates(ctx)...), word)
+		}
+		if len(fields) >= 2 && (fields[1] == "checkout" || fields[1] == "co") {
+			return matchPrefix(branchCandidates(ctx), word)
+		}
 	case "help":
 		return matchPrefix(helpTopicNames(), word)
+	case "grep":
+		return matchPrefix(grepCompletions(), word)
+	case "gui", "ui":
+		return matchPrefix([]string{"open", "status", "stop", "--port=", "--no-open"}, word)
 	}
 	return nil
 }
@@ -448,14 +478,14 @@ func driveTargets(prefix string) []string {
 // commandsFor 这个界面上能敲的命令。功能集由界面定义，所以 Tab 补出来的
 // 就是此刻真正可用的那几个 —— 顺带把"这个界面能做什么"摆明了。
 func commandsFor(ctx *appCtx) []string {
-	common := []string{"cd", "pwd", "help", "exit", "quit", "group", "tag", "config", "lsbytag"}
+	common := []string{"cd", "pwd", "help", "exit", "quit", "group", "tag", "config", "lsbytag", "grep", "gui"}
 	res := ctx.res
 	if res == nil {
 		return append(common, "ls", "list", "scan")
 	}
 	switch res.Kind {
 	case scope.KindRepo:
-		return append(common, "ls", "list", "open", "tig", "stats", "status", "note", "scan", "dupes", "set", "ignore", "remote", "fetch", "pull", "commit", "push")
+		return append(common, "ls", "list", "open", "tig", "stats", "status", "note", "scan", "dupes", "set", "ignore", "remote", "branches", "fetch", "pull", "commit", "push")
 	case scope.KindRoot:
 		return append(common,
 			"ls", "list", "scan", "stats", "tree", "export", "dupes", "dirs", "tig", "fetch", "remote")
@@ -643,10 +673,11 @@ type args struct {
 	kv    map[string]string
 	multi map[string][]string
 	pos   []string
+	raw   []string
 }
 
 func parseArgs(in []string) args {
-	a := args{kv: map[string]string{}, multi: map[string][]string{}}
+	a := args{kv: map[string]string{}, multi: map[string][]string{}, raw: append([]string(nil), in...)}
 	for i := 0; i < len(in); i++ {
 		tok := in[i]
 		if !strings.HasPrefix(tok, "-") || tok == "-" {
@@ -1025,6 +1056,7 @@ func availableActions(res *scope.Resolved) []action {
 			{"open", "在资源管理器中打开此目录"},
 			{"ignore [add]", "查看或追加 .gitignore 规则 (支持 Tab 补全)"},
 			{"remote [user]", "查看远端或绑定推送账号"},
+			{"branches", "查看本地/远端分支并交互式 checkout (2次确认)"},
 			{"fetch", "拉取远端更新并分析同步拓扑"},
 			{"pull", "安全快进同步 (阻止隐式合并与分叉)"},
 			{"commit \"说明\"", "全量暂存并提交当前改动"},
@@ -1049,6 +1081,8 @@ func availableActions(res *scope.Resolved) []action {
 		return []action{
 			{"ls", "看维度入口：按目录 / 按分组 / 按标签"},
 			{"list", "列出仓库（默认只看待处理）"},
+			{"grep <词>", "按元数据检索仓库并直达"},
+			{"gui", "启动内嵌 Web 界面"},
 			{"lsbytag", "响应式标签漏斗检索与就地导航"},
 			{"tree", "看全局目录分布树"},
 			{"stats", "查看全局聚合统计"},
@@ -1062,6 +1096,8 @@ func availableActions(res *scope.Resolved) []action {
 		acts := []action{
 			{"ls", "看这批的详细清单与子项"},
 			{"list", "按表格看这批"},
+			{"grep <词>", "按元数据检索当前范围并直达"},
+			{"gui", "在 Web 界面打开当前作用域"},
 			{"lsbytag", "响应式标签漏斗检索与就地导航"},
 			{"tree", "看这批的空间分布树"},
 			{"stats", "看这批的汇总统计"},
@@ -5385,10 +5421,11 @@ func fixedDrives() []string {
 		}
 		return out
 	}
-	out = append(out, "/")
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		out = append(out, home)
+		return out
 	}
+	out = append(out, "/")
 	return out
 }
 

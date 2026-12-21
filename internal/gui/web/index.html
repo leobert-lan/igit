@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>igit</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="mobileMenuBtn" class="icon-btn mobile-only" aria-label="菜单">☰</button>
+      <button id="brandBtn" class="brand">
+        <span class="brand-mark">ig</span>
+        <span class="brand-name">igit</span>
+      </button>
+    </div>
+
+    <div class="search-wrap">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        <input id="grepInput" type="text" placeholder="grep..." autocomplete="off" spellcheck="false" />
+        <button id="grepClearBtn" class="mini-btn hidden" aria-label="清空">✕</button>
+        <button id="grepRegexBtn" class="mini-btn mono" title="正则">.*</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button id="scanBtn" class="btn">
+        <span class="btn-ico">↻</span>
+        <span id="scanBtnLabel">扫描</span>
+      </button>
+      <button id="configBtn" class="btn">配置</button>
+      <button id="themeBtn" class="icon-btn" title="主题">◐</button>
+    </div>
+  </header>
+
+  <div id="scanBanner" class="scan-banner hidden">
+    <span class="scan-label">扫描中</span>
+    <div class="scan-track"><div id="scanFill" class="scan-fill"></div></div>
+    <span id="scanStat" class="mono muted">0</span>
+  </div>
+
+  <div id="workspaceShell" class="shell">
+    <div id="sidebarBackdrop" class="backdrop hidden"></div>
+
+    <aside id="sidebar" class="sidebar">
+      <section class="nav-sec">
+        <div class="sec-head"><span>视野</span></div>
+        <div id="quickNav" class="nav-list"></div>
+      </section>
+
+      <section class="nav-sec">
+        <div class="sec-head">
+          <span>分组</span>
+          <button id="newGroupBtn" class="text-btn">+</button>
+        </div>
+        <div id="newGroupForm" class="inline-form hidden">
+          <input id="newGroupInput" type="text" placeholder="分组名" />
+          <button id="newGroupOk" class="btn btn-primary btn-xs">加</button>
+        </div>
+        <div id="groupList" class="nav-list"></div>
+      </section>
+
+      <section class="nav-sec">
+        <div class="sec-head">
+          <span>目录</span>
+          <button id="rulesBtn" class="text-btn">规则 <span id="rulesCount" class="mono">0</span></button>
+        </div>
+        <div id="dirTree" class="nav-list"></div>
+      </section>
+
+      <section class="nav-sec">
+        <div class="sec-head">
+          <span>标签</span>
+          <div class="sec-actions">
+            <button id="clearTagsBtn" class="text-btn hidden">重置</button>
+            <button id="manageTagsBtn" class="text-btn">管理</button>
+          </div>
+        </div>
+        <div id="tagFunnel" class="chip-wrap"></div>
+      </section>
+    </aside>
+
+    <main class="main">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <h1 id="scopeTitle" class="scope-title">全部</h1>
+          <span id="scopeCount" class="badge mono">0</span>
+          <div id="activePills" class="pill-row"></div>
+        </div>
+        <div class="toolbar-right">
+          <div class="filter-group" id="statusFilters">
+            <button data-sf="dirty" class="seg-btn">脏</button>
+            <button data-sf="unpushed" class="seg-btn">待推</button>
+            <button data-sf="noremote" class="seg-btn">无远端</button>
+          </div>
+          <div class="view-switch" id="viewSwitch">
+            <button data-view="list" class="vs-btn">列表</button>
+            <button data-view="tree" class="vs-btn">目录树</button>
+            <button data-view="kanban" class="vs-btn">看板</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="batchBar" class="batch-bar hidden">
+        <span class="batch-count">已选 <strong id="batchCount">0</strong></span>
+        <div class="batch-controls">
+          <select id="batchGroupSelect" class="select"></select>
+          <button id="batchMoveBtn" class="btn btn-primary btn-xs">移入</button>
+          <button id="batchClearBtn" class="btn btn-xs">取消</button>
+        </div>
+      </div>
+
+      <div id="workspaceBody" class="workspace-body"></div>
+    </main>
+  </div>
+
+  <div id="repoWorkbench" class="repo-workbench hidden"></div>
+
+  <div id="toastStack" class="toast-stack"></div>
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div id="modalCard" class="modal-card"></div>
+  </div>
+  <div id="dragGhost" class="drag-ghost"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

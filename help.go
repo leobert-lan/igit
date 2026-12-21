@@ -25,10 +25,10 @@ const helpOverviewText = `igit - 本地 git 仓库扫描与整理工具 (v` + ve
 
 核心命令 (按层次分组):
   导航 (Navigation)   cd <作用域> | ls | pwd
-  浏览 (Explore)      list | tree | stats
+  浏览 (Explore)      list | tree | grep | stats
   整理 (Triage)       tag | group | status | note | set
-  动作 (Actions)      open | tig | export
-  自管理 (GitOps)     ignore | remote | fetch | pull | commit | push
+  动作 (Actions)      open | tig | gui | export
+  自管理 (GitOps)     ignore | remote | branches | fetch | pull | commit | push
   配置 (Config)       scan | config | dirs (hide/fold) | prune
 
 通用选项:
@@ -266,6 +266,35 @@ var commandHelps = map[string]string{
 
 	"ls-by-tag": `igit lsbytag - 响应式多维标签漏斗检索与就地导航 (同 lsbytag)`,
 
+	"grep": `igit grep - 仓库元数据跨字段检索并直达
+
+用法:
+  grep <表达式> [选项]
+
+检索字段:
+  默认全字段匹配: name, path, remote, branch, commit, author, note, group, tag
+  字段限定:       remote:corp  branch:feat  note:支付  group:核心  tag:go
+  状态谓词:       is:dirty  is:clean  is:unpushed  is:ungrouped  is:no-remote  is:dupe
+  否定过滤:       -group:归档  -tag:tmp  -is:dirty
+  正则匹配:       -E 或 /pattern/
+
+选项:
+  -a, --all       跨越当前作用域，检索全盘可见仓库
+  -E, --regex     将所有查询词视为正则表达式
+  -v, --invert    反向输出未命中的仓库
+  --field=X       仅在指定字段内匹配自由词 (例: --field=remote,note)
+  --plain         纯文本输出，不进入编号选择
+  --json          以 JSON 格式输出命中结果`,
+
+	"gui": `igit gui - 启动内嵌本地 Web 工作台
+
+用法:
+  igit gui [--port=N] [--no-open]   独立前台启动并打开浏览器 (Ctrl+C 停止)
+  gui                               在 REPL 会话内后台启动并打开当前作用域
+  gui status | gui stop             查看或关闭会话内后台 GUI 服务`,
+
+	"ui": `igit ui - 启动内嵌本地 Web 工作台 (同 gui)`,
+
 	"status": `igit status - 查看或修改仓库状态
 
 用法:
@@ -354,6 +383,21 @@ var commandHelps = map[string]string{
 
 用法:
   push [远端名]        推送到远端 (多远端可光标复选同时推送多个远端，自动适配已存 Token)`,
+
+	"branches": `igit branches - 查看本地/远端分支并安全切换 (需 2 次确认)
+
+用法:
+  branches                    展示本地分支(*标出当前)及按远端分组的远端分支，并进入交互式 checkout 选择
+  branches list               仅查看分支清单与追溯状态 (不进入切换菜单)
+  branches checkout <分支名>  切换到指定本地或远端分支 (别名: co，需 2 次确认)
+
+说明:
+  • 当前所处本地分支以 * 标出
+  • 远端分支按远端名分组展示，若本地不存在对应追溯分支会醒目标注提醒
+  • 检出无本地追溯分支的远端分支时，自动提醒并创建本地追溯分支 (--track)
+  • 所有 checkout 操作均强制执行 2 次确认，防止误切换`,
+
+	"branch": `igit branches - 查看本地/远端分支并安全切换 (branches 的别名，详见 igit help branches)`,
 }
 
 var helpTopics = map[string]string{

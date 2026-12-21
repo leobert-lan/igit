@@ -1,0 +1,221 @@
+package gui
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"grscan/internal/service"
+)
+
+//go:embed web web/views web/components
+var webAssets embed.FS
+
+// Server 管理内嵌本地 Web GUI 的生命周期与路由。
+type Server struct {
+	svc        *service.Service
+	auth       *authGuard
+	hub        *sseHub
+	httpSrv    *http.Server
+	ln         net.Listener
+	addr       string
+	watchStop  context.CancelFunc
+	unsub      func()
+	closeOnce  sync.Once
+	repoRoutes func(mux *http.ServeMux)
+}
+
+// New 创建 Web GUI 服务实例（尚未监听端口）。
+func New(svc *service.Service) (*Server, error) {
+	auth, err := newAuthGuard()
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{
+		svc:  svc,
+		auth: auth,
+		hub:  newSSEHub(),
+	}
+	return s, nil
+}
+
+// Token 返回当前会话认证 Token（供测试或 URL 组装使用）。
+func (s *Server) Token() string { return s.auth.token }
+
+// Addr 返回实际监听地址（如 127.0.0.1:54321）。
+func (s *Server) Addr() string { return s.addr }
+
+// URL 构造携带初始上下文与会话 Token 的可打开链接。
+func (s *Server) URL(scopeExpr, grepQuery string, regex bool, repoID string) string {
+	q := url.Values{}
+	q.Set("token", s.auth.token)
+	if strings.TrimSpace(scopeExpr) != "" && strings.TrimSpace(scopeExpr) != "/" {
+		q.Set("scope", scopeExpr)
+	}
+	if strings.TrimSpace(grepQuery) != "" {
+		q.Set("q", grepQuery)
+	}
+	if regex {
+		q.Set("regex", "1")
+	}
+	if strings.TrimSpace(repoID) != "" {
+		q.Set("repo", repoID)
+	}
+	return fmt.Sprintf("http://%s/?%s", s.addr, q.Encode())
+}
+
+// Handler 返回完整路由 Handler（便于 httptest 直接测试）。
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Workspace & Governance APIs
+	mux.HandleFunc("/api/events", s.auth.protectAPI(s.handleEvents))
+	mux.HandleFunc("/api/workspace", s.auth.protectAPI(s.handleWorkspace))
+	mux.HandleFunc("/api/search", s.auth.protectAPI(s.handleSearch))
+	mux.HandleFunc("/api/groups", s.auth.protectAPI(s.handleGroups))
+	mux.HandleFunc("/api/groups/move", s.auth.protectAPI(s.handleGroupsMove))
+	mux.HandleFunc("/api/groups/undo", s.auth.protectAPI(s.handleGroupsUndo))
+	mux.HandleFunc("/api/tags", s.auth.protectAPI(s.handleGlobalTags))
+	mux.HandleFunc("/api/dirs/hide", s.auth.protectAPI(s.handleDirRule("hide")))
+	mux.HandleFunc("/api/dirs/unhide", s.auth.protectAPI(s.handleDirRule("unhide")))
+	mux.HandleFunc("/api/dirs/fold", s.auth.protectAPI(s.handleDirRule("fold")))
+	mux.HandleFunc("/api/dirs/unfold", s.auth.protectAPI(s.handleDirRule("unfold")))
+	mux.HandleFunc("/api/scan", s.auth.protectAPI(s.handleScanStart))
+	mux.HandleFunc("/api/scan/status", s.auth.protectAPI(s.handleScanStatus))
+
+	// Phase 3 & 4 Repo / GitOps / Config routes
+	s.registerRepoRoutes(mux)
+	s.registerGitOpsRoutes(mux)
+	s.registerExtendedGitOpsRoutes(mux)
+	s.registerConfigRoutes(mux)
+
+	sub, err := fs.Sub(webAssets, "web")
+	if err != nil {
+		panic(err)
+	}
+	fileServer := http.FileServer(http.FS(sub))
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if !isLocalHost(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/" && s.auth.handleEntryToken(w, r) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		fileServer.ServeHTTP(w, r)
+	})
+
+	return mux
+}
+
+// Start 在 127.0.0.1:<port> 启动本地服务（port <= 0 自动分配空闲端口）。
+func (s *Server) Start(port int) (string, error) {
+	bind := fmt.Sprintf("127.0.0.1:%d", port)
+	if port <= 0 {
+		bind = "127.0.0.1:0"
+	}
+	ln, err := net.Listen("tcp", bind)
+	if err != nil {
+		return "", err
+	}
+	s.ln = ln
+	s.addr = ln.Addr().String()
+
+	watchCtx, cancel := context.WithCancel(context.Background())
+	s.watchStop = cancel
+	s.unsub = s.svc.Subscribe(func(ev service.Event) {
+		s.hub.publish(ev)
+	})
+	s.svc.StartWatcher(watchCtx)
+
+	s.httpSrv = &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		_ = s.httpSrv.Serve(ln)
+	}()
+	return s.addr, nil
+}
+
+// Shutdown 优雅停止 HTTP 服务、SSE 与外部变更监听。
+func (s *Server) Shutdown(ctx context.Context) error {
+	var retErr error
+	s.closeOnce.Do(func() {
+		if s.watchStop != nil {
+			s.watchStop()
+		}
+		if s.unsub != nil {
+			s.unsub()
+		}
+		s.hub.closeAll()
+		if s.httpSrv != nil {
+			retErr = s.httpSrv.Shutdown(ctx)
+		} else if s.ln != nil {
+			retErr = s.ln.Close()
+		}
+	})
+	return retErr
+}
+
+// OpenBrowser 跨平台唤起系统默认浏览器打开指定本地链接。
+func OpenBrowser(rawURL string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
+	case "darwin":
+		cmd = exec.Command("open", rawURL)
+	default:
+		cmd = exec.Command("xdg-open", rawURL)
+	}
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Start()
+}
+
+// OpenDirInExplorer 跨平台在系统文件管理器中打开目录。
+func OpenDirInExplorer(path string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", path)
+	case "darwin":
+		cmd = exec.Command("open", path)
+	default:
+		cmd = exec.Command("xdg-open", path)
+	}
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Start()
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func decodeJSONBody(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+	return dec.Decode(dst)
+}

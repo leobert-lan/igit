@@ -10,6 +10,9 @@
 |---|---|
 | `main.go`(~150KB,最大) | 命令行入口与分发:`run` → `dispatch`,含全局参数解析(`--home`/`--scope`)、REPL(`runREPL`、Tab 补全 `replCompleter`)、管道模式(`replPipe`)、作用域解析(`resolveScope`)、以及大部分 `cmdXxx` 命令实现(cd/ls/scan/list/tree/tag/group/status/note/dupes/stats/open/tig/rm/prune/hide/fold/export/config 等)。 |
 | `commands_gitops.go` | 涉及真实 git 操作的命令:`ignore`、`remote`、`fetch`(含批量)、`pull`、`commit`、`push`。 |
+| `commands_branches.go` | 本地/远端分支概览与 2 次确认安全 `checkout`。 |
+| `commands_grep.go` | 元数据跨字段 `grep` 命令与交互编号直达 / GUI 联动。 |
+| `commands_gui.go` | `gui`/`ui` 命令入口：独立前台启动或 REPL 内后台共存启动与停止。 |
 | `help.go` | 帮助文本与各命令的 help 主题。 |
 | `*_test.go` | 对应测试。 |
 | `build.cmd` | 一键编译脚本。 |
@@ -23,7 +26,7 @@
 | `config` | 配置(`Config`)的读取/保存、默认值、扫描根目录猜测(`guessRoots`)、`--home` 目录与配置/状态文件路径解析。 |
 | `state` | 核心数据模型与持久化:`Repo`、`State`、`ScanRecord`、`DirRule`;管理仓库清单、分组、标签、备注、隐藏(Hide)/折叠(Fold)规则;`Load`/`Save`(README 称原子写入)、`Upsert`(扫描结果合并)、`Find`、`PruneMissing`、排序。 |
 | `scan` | 并发遍历目录寻找 git 仓库(`Run`、`walker`),区分普通仓库/linked worktree/submodule,处理排除路径。 |
-| `gitinfo` | 获取单个仓库信息:`Inspect` 优先直接读取 `.git`(HEAD、config、loose object 等),必要时回退调用 git 命令(`fallbackCommit`、`readStatus`);`ops.go` 封装 git 写/网络操作(remote 查看与改用户名、untracked 列表、.gitignore 追加、fetch/pull --ff-only、commit-all、upstream 信息)。 |
+| `gitinfo` | 获取单个仓库信息:`Inspect` 优先直接读取 `.git`(HEAD、config、loose object 等),必要时回退调用 git 命令;`graph.go` 提供多分支提交树、提交元信息统计与单文件 Diff;`op_state.go` 探测 merge/rebase/cherry-pick 进行中状态(兼容 worktree);`ops*.go` 封装暂存/取消暂存/丢弃/Amend 提交、`.gitignore` 与 `info/exclude` 管理、分支增删改/Merge/Cherry-pick/冲突解决、Stash/Tag、远端管理与非交互加密鉴权。 |
 | `scope` | 导航模型:`Scope`/`Seg`/`TrailStep`(来时路栈),`Parse`/`Resolve` 把 `dir:`/`group:`/`tag:`/repo 路径解析为当前可见仓库集合与子项(`Item`、`Totals`);设计详见 `docs/SCOPE.md`。 |
 | `tree` | 将仓库列表构建成目录树(`Build`)、折叠单链(`collapse`)、文本渲染(`Render`)、分段/分组(`Sections`/`Groups`)。 |
 | `render` | 列表行/表头/状态列的文本渲染(`View`、`Row`、`Header`、`FoldRow`、各类 Label 格式化)。 |
@@ -32,6 +35,9 @@
 | `export` | 导出:`export.go`(CSV/JSON)、`markdown.go`(Markdown 报告)、`summary.go`(全局汇总)、`tree_export.go`(全局目录树)、`orphans.go`(孤儿仓库 TODO 清单)、`scope_export.go`(按当前作用域的报告)、`wizard.go`(交互式导出向导 `RunWizard`/`Execute`)、`types.go`(`Context`/`Options`/`Result`)。 |
 | `util` | 通用工具:路径规范化/长路径、前缀匹配、时间/体积格式化、显示宽度对齐与截断(含中文宽度)、`SortedKeys`。 |
 | `security` | 凭据安全加密: 基于机器特征派生密钥的 AES-256-GCM 加解密实现，用于保护 GitHub/GitLab 等平台 Token 不落盘明文。 |
+| `search` | 仓库元数据跨字段检索引擎（`name`/`path`/`remote`/`branch`/`commit`/`author`/`note`/`group`/`tag`、`is:*` 状态谓词、否定与正则，输出字段高亮切片及同源副本计算）。 |
+| `service` | REPL 与内嵌 GUI 共享的核心业务层（读写锁与磁盘 `ModTime` 外部变更同步、Group/Tag/Note/Hide/Fold 治理与 Undo、异步扫描事件总线、非交互安全 GitOps 执行）。 |
+| `gui` | 仅监听 `127.0.0.1` 的内嵌本地 Web 工作台服务（会话 Token/Cookie/Origin 防护、SSE 实时推送、`//go:embed` 零 Node 原生 ES Modules 前端）。 |
 
 ## 3. 依赖方向(据 import 习惯推测)
 
