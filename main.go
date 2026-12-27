@@ -58,15 +58,20 @@ func (ctx *appCtx) service() *service.Service {
 }
 
 func main() {
+	if exe, err := os.Executable(); err == nil {
+		gitinfo.RegisterSelfAskPass(exe)
+	}
 	os.Exit(run(os.Args[1:]))
 }
 
 func run(raw []string) int {
+	if os.Getenv("IGIT_ASKPASS_MODE") != "" {
+		return handleAskPass(raw)
+	}
 	if len(raw) > 0 {
 		first := strings.ToLower(raw[0])
 		if first == "__askpass" || strings.HasPrefix(first, "password for") || strings.HasPrefix(first, "username for") {
-			handleAskPass(raw)
-			return 0
+			return handleAskPass(raw)
 		}
 	}
 	raw, homeFlag := takeGlobalHome(raw)
@@ -225,6 +230,12 @@ func dispatch(ctx *appCtx, cmd string, a args) int {
 		return cmdPush(ctx, a)
 	case "branches", "branch":
 		return cmdBranches(ctx, a)
+	case "vault":
+		return cmdVault(ctx, a)
+	case "provider", "providers":
+		return cmdProvider(ctx, a)
+	case "share":
+		return cmdShare(ctx, a)
 	default:
 		fmt.Fprintf(os.Stderr, "未知命令: %s\n\n", cmd)
 		printHelp(nil)
@@ -392,6 +403,23 @@ func candidates(ctx *appCtx, head, word string) []string {
 		return matchPrefix(grepCompletions(), word)
 	case "gui", "ui":
 		return matchPrefix([]string{"open", "status", "stop", "--port=", "--no-open"}, word)
+	case "vault":
+		if len(fields) == 1 && endsSpace || (len(fields) == 2 && !endsSpace) {
+			return matchPrefix([]string{"status", "init", "unlock", "lock", "passwd", "protect", "autolock"}, word)
+		}
+		if len(fields) >= 2 && fields[1] == "protect" {
+			return matchPrefix([]string{"on", "off"}, word)
+		}
+	case "provider", "providers":
+		if len(fields) == 1 && endsSpace || (len(fields) == 2 && !endsSpace) {
+			return matchPrefix([]string{"list", "add", "test", "guide", "endpoint", "rm"}, word)
+		}
+		if len(fields) >= 2 {
+			return matchPrefix(providerCompletions(ctx), word)
+		}
+	case "share":
+		cands := append([]string{"on"}, providerCompletions(ctx)...)
+		return matchPrefix(cands, word)
 	}
 	return nil
 }
@@ -478,20 +506,20 @@ func driveTargets(prefix string) []string {
 // commandsFor 这个界面上能敲的命令。功能集由界面定义，所以 Tab 补出来的
 // 就是此刻真正可用的那几个 —— 顺带把"这个界面能做什么"摆明了。
 func commandsFor(ctx *appCtx) []string {
-	common := []string{"cd", "pwd", "help", "exit", "quit", "group", "tag", "config", "lsbytag", "grep", "gui"}
+	common := []string{"cd", "pwd", "help", "exit", "quit", "group", "tag", "config", "vault", "provider", "lsbytag", "grep", "gui"}
 	res := ctx.res
 	if res == nil {
 		return append(common, "ls", "list", "scan")
 	}
 	switch res.Kind {
 	case scope.KindRepo:
-		return append(common, "ls", "list", "open", "tig", "stats", "status", "note", "scan", "dupes", "set", "ignore", "remote", "branches", "fetch", "pull", "commit", "push")
+		return append(common, "ls", "list", "open", "tig", "stats", "status", "note", "scan", "dupes", "set", "ignore", "remote", "branches", "fetch", "pull", "commit", "push", "share")
 	case scope.KindRoot:
 		return append(common,
-			"ls", "list", "scan", "stats", "tree", "export", "dupes", "dirs", "tig", "fetch", "remote")
+			"ls", "list", "scan", "stats", "tree", "export", "dupes", "dirs", "tig", "fetch", "remote", "share")
 	default:
 		acts := []string{
-			"ls", "list", "tree", "stats", "export", "set", "status", "note", "tig", "open", "hide", "fold", "dirs", "scan", "dupes", "fetch", "remote",
+			"ls", "list", "tree", "stats", "export", "set", "status", "note", "tig", "open", "hide", "fold", "dirs", "scan", "dupes", "fetch", "remote", "share",
 		}
 		return append(common, acts...)
 	}
@@ -4826,6 +4854,7 @@ func configInteractive(ctx *appCtx) int {
 		exportDesc := fmt.Sprintf("(自动打开: %v)", ctx.cfg.ShouldAutoOpenExport())
 		perfDesc := fmt.Sprintf("(并发 %d, 深度 %d, fast=%v)", ctx.cfg.Jobs, ctx.cfg.MaxDepth, ctx.cfg.Fast)
 		excludeDesc := fmt.Sprintf("(%d 个跳过项)", len(ctx.cfg.ExcludeNames))
+		providerDesc := fmt.Sprintf("(%d 个目标 · %s)", len(ctx.cfg.Providers), formatVaultStatusLine(ctx.service().GetVaultStatus()))
 
 		items := []pick.MenuItem{
 			{Key: "1", Label: "📂 扫描根目录管理", Detail: rootDesc},
@@ -4833,11 +4862,12 @@ func configInteractive(ctx *appCtx) int {
 			{Key: "3", Label: "⚡ 性能与扫描深度", Detail: perfDesc},
 			{Key: "4", Label: "🚫 排除目录过滤管理", Detail: excludeDesc},
 			{Key: "5", Label: "🔍 智能探测推荐目录", Detail: "(粗扫磁盘发现高频代码目录并交互勾选)"},
-			{Key: "6", Label: "📝 在外部编辑器中打开", Detail: "(直接编辑 config.json 纯文本)"},
+			{Key: "6", Label: "🌐 平台目标与密钥保险库", Detail: providerDesc},
+			{Key: "7", Label: "📝 在外部编辑器中打开", Detail: "(直接编辑 config.json 纯文本)"},
 			{Key: "0", Label: "[保存并退出配置中心]"},
 		}
 
-		chosen, cancelled := selectMenu(ctx, "\n请选择配置项目:", "请输入选项编号 [0-6] (0/q 退出): ", items)
+		chosen, cancelled := selectMenu(ctx, "\n请选择配置项目:", "请输入选项编号 [0-7] (0/q 退出): ", items)
 		if cancelled || chosen == nil || chosen.Key == "0" || strings.EqualFold(chosen.Key, "q") {
 			fmt.Println("已退出配置中心。")
 			return 0
@@ -4855,6 +4885,8 @@ func configInteractive(ctx *appCtx) int {
 		case "5":
 			configInteractiveDiscover(ctx)
 		case "6":
+			providerInteractive(ctx)
+		case "7":
 			configOpenInEditor(ctx)
 		default:
 			return 0
@@ -5429,14 +5461,49 @@ func fixedDrives() []string {
 	return out
 }
 
-func handleAskPass(raw []string) {
-	prompt := strings.ToLower(strings.Join(raw, " "))
-	if strings.Contains(prompt, "username") {
+func handleAskPass(raw []string) int {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("IGIT_ASKPASS_MODE")))
+	prompt := strings.TrimSpace(strings.Join(raw, " "))
+	low := strings.ToLower(prompt)
+
+	if mode == "probe" {
+		if prompt != "" {
+			fmt.Fprintf(os.Stderr, "[IGIT_ASKPASS_PROMPT]%s\n", prompt)
+		}
+		return 1
+	}
+
+	if strings.Contains(low, "passphrase") || strings.Contains(prompt, "口令") {
+		pass := os.Getenv("IGIT_SSH_PASSPHRASE")
+		if pass == "" {
+			if prompt != "" {
+				fmt.Fprintf(os.Stderr, "[IGIT_ASKPASS_PROMPT]%s\n", prompt)
+			}
+			return 1
+		}
+		fmt.Print(pass)
+		return 0
+	}
+	if strings.Contains(low, "username") || strings.Contains(prompt, "用户名") {
 		fmt.Print(os.Getenv("IGIT_AUTH_USER"))
-		return
+		return 0
 	}
-	if strings.Contains(prompt, "password") {
-		fmt.Print(os.Getenv("IGIT_AUTH_TOKEN"))
-		return
+	if strings.Contains(low, "password") || strings.Contains(prompt, "密码") {
+		if tok := os.Getenv("IGIT_AUTH_TOKEN"); tok != "" {
+			fmt.Print(tok)
+			return 0
+		}
+		if pass := os.Getenv("IGIT_SSH_PASSPHRASE"); pass != "" {
+			fmt.Print(pass)
+			return 0
+		}
+		if prompt != "" {
+			fmt.Fprintf(os.Stderr, "[IGIT_ASKPASS_PROMPT]%s\n", prompt)
+		}
+		return 1
 	}
+	if prompt != "" {
+		fmt.Fprintf(os.Stderr, "[IGIT_ASKPASS_PROMPT]%s\n", prompt)
+	}
+	return 1
 }

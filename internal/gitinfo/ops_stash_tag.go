@@ -322,6 +322,29 @@ func SetRemoteURL(dir, gitExe, name, rawURL string) error {
 	return nil
 }
 
+// SetRemotePushURL 更新已有远端的 push URL。
+func SetRemotePushURL(dir, gitExe, name, rawURL string) error {
+	if err := ValidateRemoteName(name); err != nil {
+		return err
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" || strings.HasPrefix(rawURL, "-") {
+		return errors.New("远端 URL 无效")
+	}
+	exe := ResolveGit(gitExe)
+	if exe == "" {
+		return errors.New("未找到 git 可执行文件")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cmd := nonInteractiveGitCmd(ctx, exe, "-C", dir, "remote", "set-url", "--push", name, rawURL)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("修改远端 push URL 失败: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // RenameRemote 重命名已有远端。
 func RenameRemote(dir, gitExe, oldName, newName string) error {
 	if err := ValidateRemoteName(oldName); err != nil {
@@ -353,7 +376,7 @@ func GitFetchCapturedOpts(dir, gitExe, remote string, prune bool, auth GitAuthCo
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmdArgs := []string{"-C", dir, "fetch"}
+	cmdArgs := append(buildAuthGitPrefixArgs(auth, true), "-C", dir, "fetch")
 	if prune {
 		cmdArgs = append(cmdArgs, "--prune")
 	}
@@ -366,7 +389,7 @@ func GitFetchCapturedOpts(dir, gitExe, remote string, prune bool, auth GitAuthCo
 	cmd := exec.CommandContext(ctx, exe, cmdArgs...)
 	attachNonInteractiveEnv(cmd, auth)
 	out, err := cmd.CombinedOutput()
-	msg := sanitizeAuthLeak(strings.TrimSpace(string(out)), auth.Token)
+	msg := sanitizeAuthLeak(strings.TrimSpace(string(out)), auth.allSecrets()...)
 	if err != nil {
 		if msg != "" {
 			return "", fmt.Errorf("fetch 失败: %s", msg)
@@ -391,10 +414,11 @@ func GitPushTagCaptured(dir, gitExe, remote, tagName string, auth GitAuthContext
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, exe, "-C", dir, "push", remote, "refs/tags/"+tagName)
+	cmdArgs := append(buildAuthGitPrefixArgs(auth, true), "-C", dir, "push", remote, "refs/tags/"+tagName)
+	cmd := exec.CommandContext(ctx, exe, cmdArgs...)
 	attachNonInteractiveEnv(cmd, auth)
 	out, err := cmd.CombinedOutput()
-	msg := sanitizeAuthLeak(strings.TrimSpace(string(out)), auth.Token)
+	msg := sanitizeAuthLeak(strings.TrimSpace(string(out)), auth.allSecrets()...)
 	if err != nil {
 		if msg != "" {
 			return "", fmt.Errorf("推送标签失败: %s", msg)
@@ -404,9 +428,14 @@ func GitPushTagCaptured(dir, gitExe, remote, tagName string, auth GitAuthContext
 	return msg, nil
 }
 
-func sanitizeAuthLeak(msg, token string) string {
-	if token == "" || msg == "" {
+func sanitizeAuthLeak(msg string, secrets ...string) string {
+	if msg == "" {
 		return msg
 	}
-	return strings.ReplaceAll(msg, token, "***")
+	for _, secret := range secrets {
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "***")
+		}
+	}
+	return msg
 }

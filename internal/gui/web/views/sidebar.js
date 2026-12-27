@@ -23,11 +23,30 @@ export function wireDropTarget(el, targetGroup, onMoveRequest) {
   });
 }
 
+function navKeyOf(nav) {
+  if (!nav) return 'quick:all';
+  return `${nav.type}:${String(nav.id || '').toLowerCase()}`;
+}
+
 export function renderSidebar(actions) {
+  renderSidebarNav(actions);
+  renderTagFunnel(actions);
+}
+
+export function renderSidebarNav(actions) {
+  const sidebar = document.getElementById('sidebar');
+  const prevTop = sidebar ? sidebar.scrollTop : 0;
   renderQuickNav(actions);
   renderGroupList(actions);
   renderDirTree(actions);
-  renderTagFunnel(actions);
+  if (sidebar) sidebar.scrollTop = prevTop;
+}
+
+export function updateSidebarNavActive() {
+  const activeKey = navKeyOf(store.nav);
+  document.querySelectorAll('#sidebar [data-nav-key]').forEach((el) => {
+    el.classList.toggle('active', el.getAttribute('data-nav-key') === activeKey);
+  });
 }
 
 function renderQuickNav(actions) {
@@ -46,6 +65,7 @@ function renderQuickNav(actions) {
     const active = store.nav.type === 'quick' && store.nav.id === item.id;
     const btn = document.createElement('button');
     btn.className = `nav-item ${active ? 'active' : ''}`;
+    btn.setAttribute('data-nav-key', `quick:${item.id}`);
     btn.innerHTML = `
       <span class="nav-item-main"><span class="muted">${item.icon}</span><span class="truncate">${item.label}</span></span>
       <span class="mono muted">${item.count}</span>
@@ -68,6 +88,7 @@ function renderGroupList(actions) {
     const active = store.nav.type === 'group' && store.nav.id.toLowerCase() === g.toLowerCase();
     const row = document.createElement('div');
     row.className = `nav-item group-item ${active ? 'active' : ''}`;
+    row.setAttribute('data-nav-key', `group:${g.toLowerCase()}`);
     row.innerHTML = `
       <span class="nav-item-main"><span>📁</span><span class="truncate">${escapeHtml(g)}</span></span>
       <span class="nav-item-end">
@@ -131,6 +152,7 @@ function renderDirTree(actions) {
 
     const row = document.createElement('div');
     row.className = `nav-item ${active ? 'active' : ''}`;
+    row.setAttribute('data-nav-key', `dir:${dir.toLowerCase()}`);
     row.style.paddingLeft = `${8 + depth * 14}px`;
     row.title = dir;
     row.innerHTML = `
@@ -175,7 +197,7 @@ function renderDirTree(actions) {
   document.getElementById('rulesCount').textContent = store.hiddenDirs.length + store.foldedDirs.length;
 }
 
-function renderTagFunnel(actions) {
+export function renderTagFunnel(actions) {
   const pool = getFilteredRepos();
   const coCounts = new Map();
   const canon = new Map();
@@ -194,13 +216,18 @@ function renderTagFunnel(actions) {
   el.innerHTML = '';
   document.getElementById('clearTagsBtn').classList.toggle('hidden', store.tagFilters.length === 0);
 
+  const onFilterChange = () => {
+    if (typeof actions.renderFiltered === 'function') actions.renderFiltered();
+    else actions.render();
+  };
+
   for (const t of store.tagFilters) {
     const chip = document.createElement('button');
     chip.className = 'chip active';
     chip.innerHTML = `<span>#${escapeHtml(t)}</span><span>×</span>`;
     chip.onclick = () => {
       store.tagFilters = store.tagFilters.filter(x => x.toLowerCase() !== t.toLowerCase());
-      actions.render();
+      onFilterChange();
     };
     el.appendChild(chip);
   }
@@ -219,7 +246,7 @@ function renderTagFunnel(actions) {
     chip.innerHTML = `<span>#${escapeHtml(tag)}</span><span class="mono muted">${cnt}</span>`;
     chip.onclick = () => {
       store.tagFilters.push(tag);
-      actions.render();
+      onFilterChange();
     };
     el.appendChild(chip);
   }

@@ -30,7 +30,7 @@ func (s *Service) CreateGroup(name string) (bool, error) {
 		return false, fmt.Errorf("分组名不能为空")
 	}
 	var added bool
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "group"}, func(st *state.State) error {
 		added = st.AddGroup(name)
 		return nil
 	})
@@ -48,7 +48,7 @@ func (s *Service) RenameGroup(oldName, newName string) (int, error) {
 		return 0, nil
 	}
 	var updated int
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "group"}, func(st *state.State) error {
 		if !st.HasGroup(oldName) {
 			return fmt.Errorf("分组不存在: %s", oldName)
 		}
@@ -89,7 +89,7 @@ func (s *Service) DeleteGroup(name string) (int, error) {
 		return 0, fmt.Errorf("分组名不能为空")
 	}
 	var affected int
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "group"}, func(st *state.State) error {
 		for _, r := range st.Repos {
 			if strings.EqualFold(r.Group, name) {
 				affected++
@@ -118,7 +118,7 @@ func (s *Service) MoveReposToGroup(repoIDs []string, targetGroup string) (MoveGr
 	}
 
 	res := MoveGroupResult{TargetGroup: targetGroup}
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "group"}, func(st *state.State) error {
 		canonical := targetGroup
 		if targetGroup != "" {
 			// 复用已有大小写形式，避免分裂出大小写不同但同名的组
@@ -167,7 +167,7 @@ func (s *Service) UndoGroupChanges(changes []GroupChange) (int, error) {
 		byID[c.RepoID] = c.PrevGroup
 	}
 	var restored int
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "group"}, func(st *state.State) error {
 		for _, r := range st.Repos {
 			prev, ok := byID[r.ID]
 			if !ok {
@@ -190,7 +190,7 @@ func (s *Service) UndoGroupChanges(changes []GroupChange) (int, error) {
 func (s *Service) SetRepoTags(repoID string, tags []string) ([]string, error) {
 	cleaned := cleanTags(tags)
 	var out []string
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "repo", RepoID: repoID, Kind: "tag"}, func(st *state.State) error {
 		for _, r := range st.Repos {
 			if r.ID == repoID {
 				r.Tags = cleaned
@@ -212,7 +212,7 @@ func (s *Service) ToggleRepoTag(repoID, rawTag string) ([]string, bool, error) {
 	}
 	var out []string
 	var active bool
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "repo", RepoID: repoID, Kind: "tag"}, func(st *state.State) error {
 		for _, r := range st.Repos {
 			if r.ID != repoID {
 				continue
@@ -250,7 +250,7 @@ func (s *Service) RenameGlobalTag(oldTag, newTag string) (int, error) {
 		return 0, fmt.Errorf("标签名不能为空")
 	}
 	var count int
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "tag"}, func(st *state.State) error {
 		for _, r := range st.Repos {
 			changed := false
 			next := make([]string, 0, len(r.Tags))
@@ -279,7 +279,7 @@ func (s *Service) DeleteGlobalTag(tag string) (int, error) {
 		return 0, fmt.Errorf("标签名不能为空")
 	}
 	var count int
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "tag"}, func(st *state.State) error {
 		for _, r := range st.Repos {
 			kept := make([]string, 0, len(r.Tags))
 			removed := false
@@ -303,7 +303,7 @@ func (s *Service) DeleteGlobalTag(tag string) (int, error) {
 // SetRepoNote 更新仓库备注。
 func (s *Service) SetRepoNote(repoID, note string) error {
 	note = strings.TrimSpace(note)
-	return s.MutateState(func(st *state.State) error {
+	return s.MutateStateWithMeta(StateChangeEvent{Scope: "repo", RepoID: repoID, Kind: "note"}, func(st *state.State) error {
 		for _, r := range st.Repos {
 			if r.ID == repoID {
 				r.Note = note
@@ -319,7 +319,7 @@ func (s *Service) SetRepoNote(repoID, note string) error {
 func (s *Service) HideDir(dir, note string) (string, bool, error) {
 	var clean string
 	var added bool
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "dir_rule"}, func(st *state.State) error {
 		clean, added = st.Hide(dir, note)
 		return nil
 	})
@@ -329,7 +329,7 @@ func (s *Service) HideDir(dir, note string) (string, bool, error) {
 func (s *Service) UnhideDir(dir string) (string, bool, error) {
 	var clean string
 	var removed bool
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "dir_rule"}, func(st *state.State) error {
 		clean, removed = st.Unhide(dir)
 		return nil
 	})
@@ -339,7 +339,7 @@ func (s *Service) UnhideDir(dir string) (string, bool, error) {
 func (s *Service) FoldDir(dir, note string) (string, bool, error) {
 	var clean string
 	var added bool
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "dir_rule"}, func(st *state.State) error {
 		clean, added = st.Fold(dir, note)
 		return nil
 	})
@@ -349,7 +349,7 @@ func (s *Service) FoldDir(dir, note string) (string, bool, error) {
 func (s *Service) UnfoldDir(dir string) (string, bool, error) {
 	var clean string
 	var removed bool
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{Scope: "workspace", Kind: "dir_rule"}, func(st *state.State) error {
 		clean, removed = st.Unfold(dir)
 		return nil
 	})

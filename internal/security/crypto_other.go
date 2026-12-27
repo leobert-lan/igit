@@ -1,12 +1,19 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package security
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 func getPlatformMachineID() string {
-	if b, err := os.ReadFile("/etc/machine-id"); err == nil && len(b) > 0 {
-		return string(b)
+	for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+		if b, err := os.ReadFile(p); err == nil {
+			if s := strings.TrimSpace(string(b)); s != "" {
+				return s
+			}
+		}
 	}
 	return ""
 }

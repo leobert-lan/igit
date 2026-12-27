@@ -1,6 +1,46 @@
 import { api } from '../api.js';
 import { escapeHtml, showToast, openModal, closeModal } from '../components/ui.js';
 import { renderRichDiffHtml } from '../components/diff.js';
+import { runWithGitAuth, isAuthRequiredError } from '../components/auth_modal.js';
+import { isVaultRequiredError, openVaultUnlockModal } from '../components/vault_modal.js';
+
+function remoteAuthBadgesHtml(rm) {
+  const proto = rm.protocol || (rm.is_https ? 'https' : 'ssh');
+  const effProto = rm.effective_protocol || proto;
+  const badges = [];
+
+  if (proto !== effProto) {
+    badges.push(`<span class="badge badge-primary mono">${proto === 'ssh' ? 'SSH → PAT' : 'HTTPS → SSH'}</span>`);
+  } else {
+    badges.push(`<span class="badge mono">${effProto.toUpperCase()}</span>`);
+  }
+
+  if (effProto === 'https') {
+    if (rm.token_source === 'repo') {
+      badges.push('<span class="badge badge-success">仓库令牌</span>');
+    } else if (rm.token_source === 'host') {
+      badges.push('<span class="badge badge-success">域名令牌</span>');
+    } else if (rm.token_source === 'provider') {
+      const pName = rm.provider_name || '平台';
+      if (rm.pat_state === 'vault_locked') {
+        badges.push(`<span class="badge badge-warning">${escapeHtml(pName)} PAT · 已锁</span>`);
+      } else {
+        badges.push(`<span class="badge badge-success">${escapeHtml(pName)} PAT</span>`);
+      }
+    } else {
+      badges.push('<span class="badge">未配令牌</span>');
+    }
+  } else {
+    if (rm.ssh_state === 'session') {
+      badges.push('<span class="badge badge-success">口令已缓存</span>');
+    } else if (rm.ssh_state === 'vault') {
+      badges.push('<span class="badge badge-success">保险库口令</span>');
+    } else if (rm.ssh_state === 'vault_locked') {
+      badges.push('<span class="badge badge-warning">口令 · 已锁</span>');
+    }
+  }
+  return badges.join('');
+}
 
 export function renderTabBranches(body, detail, ctx) {
   const r = detail.repo;
@@ -60,10 +100,10 @@ export function renderTabBranches(body, detail, ctx) {
   const remotesHtml = remotes.length ? remotes.map(rm => `
     <div class="sub-row">
       <div style="min-width:0;flex:1">
-        <div style="display:flex;align-items:center;gap:6px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <span class="mono" style="font-weight:600">${escapeHtml(rm.name)}</span>
           ${rm.user ? `<span class="badge mono">${escapeHtml(rm.user)}</span>` : ''}
-          <span class="badge ${rm.token_source ? 'badge-success' : ''}">${rm.token_source === 'repo' ? '仓库令牌' : rm.token_source === 'host' ? '域名令牌' : '无令牌'}</span>
+          ${remoteAuthBadgesHtml(rm)}
         </div>
         <div class="mono muted truncate" style="font-size:12px;margin-top:2px">${escapeHtml(rm.push_url || rm.fetch_url)}</div>
       </div>
@@ -110,6 +150,12 @@ export function renderTabBranches(body, detail, ctx) {
     </div>
   `).join('') : '<div class="sub-row muted">暂无本地 Tag</div>';
 
+  const repoScroll = document.querySelector('#repoWorkbench .repo-scroll');
+  const prevRepoScrollTop = repoScroll ? repoScroll.scrollTop : 0;
+  const prevStashTop = body.querySelector('#rStashList')?.scrollTop || 0;
+  const prevTagTop = body.querySelector('#rTagList')?.scrollTop || 0;
+  body.dataset.tabView = 'branches';
+
   body.innerHTML = `
     <div class="gitops-strip">
       <button id="gFetchBtn" class="btn">Fetch</button>
@@ -138,26 +184,67 @@ export function renderTabBranches(body, detail, ctx) {
             <span>Stash 贮藏 <span class="mono muted">${stashes.length}</span></span>
             ${hasDirty ? '<button id="gStashHeadBtn" class="text-btn">+ 贮藏</button>' : ''}
           </div>
-          <div class="subpanel-list" style="max-height:260px">${stashesHtml}</div>
+          <div id="rStashList" class="subpanel-list" style="max-height:260px">${stashesHtml}</div>
         </div>
         <div class="subpanel">
           <div class="subpanel-head">
             <span>Git Tags <span class="mono muted">${tags.length}</span></span>
             <button id="gNewTagBtn" class="text-btn">+ 新建</button>
           </div>
-          <div class="subpanel-list" style="max-height:260px">${tagsHtml}</div>
+          <div id="rTagList" class="subpanel-list" style="max-height:260px">${tagsHtml}</div>
         </div>
       </div>
     </div>
   `;
 
+  if (prevStashTop > 0) {
+    const sl = body.querySelector('#rStashList');
+    if (sl) sl.scrollTop = prevStashTop;
+  }
+  if (prevTagTop > 0) {
+    const tl = body.querySelector('#rTagList');
+    if (tl) tl.scrollTop = prevTagTop;
+  }
+  if (repoScroll && prevRepoScrollTop > 0) {
+    repoScroll.scrollTop = prevRepoScrollTop;
+  }
+
   // Sync actions
   const runFetch = async (remoteName, prune, btnEl) => {
     if (btnEl) btnEl.disabled = true;
     try {
-      await api.fetchRemotes(r.id, remoteName, prune);
-      showToast(prune ? 'Fetch --prune 完成' : (remoteName ? `Fetch ${remoteName} 完成` : 'Fetch 完成'));
-      await ctx.reloadRepo(true);
+      const outcome = await runWithGitAuth(
+        () => api.fetchRemotes(r.id, remoteName, prune),
+        async (auth, ch) => {
+          const rem = ch.remaining_remotes?.length ? ch.remaining_remotes : [ch.remote];
+          const done = [...(ch.completed_remotes || [])];
+          let lastRes = null;
+          for (let i = 0; i < rem.length; i++) {
+            try {
+              lastRes = await api.fetchRemotes(r.id, rem[i], prune, i === 0 ? auth : null);
+              done.push(rem[i]);
+            } catch (ferr) {
+              if (isAuthRequiredError(ferr)) {
+                ferr.data.auth_challenge.completed_remotes = done;
+                ferr.data.auth_challenge.remaining_remotes = rem.slice(i);
+              }
+              throw ferr;
+            }
+          }
+          return lastRes;
+        }
+      );
+      if (outcome.ok) {
+        const baseMsg = prune ? 'Fetch --prune 完成' : (remoteName ? `Fetch ${remoteName} 完成` : 'Fetch 完成');
+        showToast(outcome.switchedToPAT ? `${baseMsg}（已切换 PAT）` : baseMsg);
+        await ctx.reloadRepo(true);
+      } else {
+        if (outcome.challenge?.completed_remotes?.length) {
+          await ctx.reloadRepo(true);
+        } else if (btnEl) {
+          btnEl.disabled = false;
+        }
+      }
     } catch (err) {
       showToast(err.message);
       if (btnEl) btnEl.disabled = false;
@@ -173,9 +260,16 @@ export function renderTabBranches(body, detail, ctx) {
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
-      await api.pullFFOnly(r.id);
-      showToast('Pull 完成');
-      await ctx.reloadRepo(true);
+      const outcome = await runWithGitAuth(
+        () => api.pullFFOnly(r.id),
+        (auth, ch) => api.pullFFOnly(r.id, ch.remote, auth)
+      );
+      if (outcome.ok) {
+        showToast(outcome.switchedToPAT ? 'Pull 完成（已切换 PAT）' : 'Pull 完成');
+        await ctx.reloadRepo(true);
+      } else {
+        btn.disabled = false;
+      }
     } catch (err) {
       showToast(err.message);
       btn.disabled = false;
@@ -301,10 +395,22 @@ export function renderTabBranches(body, detail, ctx) {
   body.querySelectorAll('.r-tag-push').forEach(btn => {
     const tag = btn.getAttribute('data-tag');
     btn.onclick = async () => {
+      const remoteName = remotes[0]?.name || '';
+      btn.disabled = true;
       try {
-        await api.tagPush(r.id, remotes[0]?.name || '', tag);
-        showToast(`已推送标签 ${tag}`);
-      } catch (err) { showToast(err.message); }
+        const outcome = await runWithGitAuth(
+          () => api.tagPush(r.id, remoteName, tag),
+          (auth, ch) => api.tagPush(r.id, ch.remote, tag, auth)
+        );
+        if (outcome.ok) {
+          showToast(`已推送标签 ${tag}`);
+          if (outcome.saved || outcome.switchedToPAT) await ctx.reloadRepo(true);
+        }
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
     };
   });
   body.querySelectorAll('.r-tag-del').forEach(btn => {
@@ -557,7 +663,7 @@ function openPushModal(r, remotes, ctx) {
             <span class="mono" style="font-weight:600">${escapeHtml(rm.name)}</span>
             <span class="mono muted truncate">${escapeHtml(rm.push_url || rm.fetch_url)}</span>
           </span>
-          <span class="badge ${rm.token_source ? 'badge-success' : ''}">${rm.token_source ? '令牌' : '无令牌'}</span>
+          <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">${remoteAuthBadgesHtml(rm)}</span>
         </label>
       `).join('')}
       <label class="chk-row" style="margin-top:4px"><input type="checkbox" id="pushWithTags" /><span>同时推送本地标签（--tags）</span></label>
@@ -576,13 +682,25 @@ function openPushModal(r, remotes, ctx) {
     const btn = document.getElementById('mO');
     btn.disabled = true;
     try {
-      await api.pushRemotes(r.id, picked, withTags);
-      closeModal();
-      showToast(`已推送至 ${picked.join(', ')}`);
-      await ctx.reloadRepo(true);
+      const outcome = await runWithGitAuth(
+        () => api.pushRemotes(r.id, picked, withTags),
+        (auth, ch) => {
+          const rem = ch.remaining_remotes?.length ? ch.remaining_remotes : [ch.remote];
+          return api.pushRemotes(r.id, rem, withTags, auth);
+        }
+      );
+      if (outcome.ok) {
+        closeModal();
+        showToast(outcome.switchedToPAT
+          ? `已推送至 ${picked.join(', ')}（已切换 PAT）`
+          : `已推送至 ${picked.join(', ')}`);
+        await ctx.reloadRepo(true);
+      } else if (outcome.challenge?.completed_remotes?.length) {
+        await ctx.reloadRepo(true);
+      }
     } catch (err) {
       showToast(err.message);
-      btn.disabled = false;
+      if (btn.isConnected) btn.disabled = false;
     }
   };
 }
@@ -667,57 +785,254 @@ function openRenameRemoteModal(r, oldName, ctx) {
   };
 }
 
-function openRemoteConfigModal(r, rm, ctx) {
-  openModal(`
-    <div class="modal-head"><span>远端凭据 · ${escapeHtml(rm.name)}</span><button id="mX" class="mini-btn">✕</button></div>
-    <div class="modal-body field-stack">
-      ${rm.is_https ? `<label class="field-label">HTTPS 用户名<input id="rcUser" class="field-input mono" value="${escapeHtml(rm.user || '')}" /></label>` : ''}
-      <label class="field-label">访问令牌<input id="rcToken" type="password" class="field-input mono" placeholder="留空不修改" /></label>
-      <label class="field-label">令牌作用域
+async function openRemoteConfigModal(r, rm, ctx) {
+  const canSwitch = !!(rm.can_switch_to_https || rm.can_switch_to_ssh);
+  const rawProto = rm.protocol || (rm.is_https ? 'https' : 'ssh');
+  let selectedMode = rm.remote_auth_mode || ''; // '' | 'auto' | 'pat' | 'ssh'
+  let sshAgentAvail = false;
+  if (rawProto === 'ssh' || canSwitch) {
+    try {
+      const snap = await api.listSSHKeys();
+      sshAgentAvail = !!snap.agent_available;
+    } catch {}
+  }
+
+  const resolvePreviewProto = () => {
+    const mode = selectedMode || rm.provider_auth_mode || 'auto';
+    if (mode === 'pat' && rawProto === 'ssh' && rm.can_switch_to_https) return 'https';
+    if (mode === 'ssh' && rawProto === 'https' && rm.can_switch_to_ssh) return 'ssh';
+    return rawProto;
+  };
+
+  const inheritLabel = () => {
+    if (rm.provider_name) {
+      if (rm.provider_auth_mode === 'pat') return `跟随 ${rm.provider_name}（优先 PAT）`;
+      if (rm.provider_auth_mode === 'ssh') return `跟随 ${rm.provider_name}（优先 SSH）`;
+      return `跟随 ${rm.provider_name}（按 URL）`;
+    }
+    return '跟随远端 URL';
+  };
+
+  const render = () => {
+    const effProto = resolvePreviewProto();
+    const isEffectiveHTTPS = effProto === 'https';
+
+    const switchBtnHtml = rm.can_switch_to_https
+      ? `<button id="rcSwitchProto" class="btn btn-xs" title="${escapeHtml(rm.alt_https_url || '')}">URL 切为 HTTPS</button>`
+      : rm.can_switch_to_ssh
+        ? `<button id="rcSwitchProto" class="btn btn-xs" title="${escapeHtml(rm.alt_ssh_url || '')}">URL 切为 SSH</button>`
+        : '';
+
+    const modeSectionHtml = canSwitch ? `
+      <div class="auth-switch-bar">
+        <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:180px">
+          <span class="muted" style="flex-shrink:0">推拉方式</span>
+          <select id="rcAuthMode" class="select" style="flex:1">
+            <option value="" ${selectedMode === '' ? 'selected' : ''}>${escapeHtml(inheritLabel())}</option>
+            ${rm.provider_auth_mode && rm.provider_auth_mode !== 'auto' ? `<option value="auto" ${selectedMode === 'auto' ? 'selected' : ''}>按远端 URL（${rawProto.toUpperCase()}）</option>` : ''}
+            <option value="pat" ${selectedMode === 'pat' ? 'selected' : ''}>优先 PAT（临时 HTTPS）</option>
+            <option value="ssh" ${selectedMode === 'ssh' ? 'selected' : ''}>优先 SSH（临时 SSH）</option>
+          </select>
+        </div>
+        ${switchBtnHtml}
+      </div>
+    ` : '';
+
+    let patHintHtml = '';
+    if (isEffectiveHTTPS && rm.token_source === 'provider') {
+      const pName = rm.provider_name || '平台';
+      patHintHtml = `<div class="muted" style="font-size:12px">当前生效：<strong style="color:var(--fg)">${escapeHtml(pName)} PAT</strong>${rm.pat_state === 'vault_locked' ? '（保险库已锁）' : ''}</div>`;
+    }
+
+    const httpsBodyHtml = `
+      ${patHintHtml}
+      <label class="field-label">
+        <span>用户名</span>
+        <input id="rcUser" class="field-input mono" value="${escapeHtml(rm.user || '')}" placeholder="留空使用默认" />
+      </label>
+      <label class="field-label">
+        <span>${rm.token_source === 'provider' ? '覆盖令牌（可选）' : '访问令牌'}</span>
+        <input id="rcToken" type="password" class="field-input mono" placeholder="留空不修改" />
+      </label>
+      <label class="field-label">
+        <span>作用域</span>
         <select id="rcScope" class="select">
-          <option value="repo">当前仓库 · ${escapeHtml(rm.name)}</option>
-          ${rm.host ? `<option value="host">域名全局 · ${escapeHtml(rm.host)}</option>` : ''}
+          <option value="repo">仅 ${escapeHtml(rm.name)}</option>
+          ${rm.host ? `<option value="host">${escapeHtml(rm.host)}</option>` : ''}
         </select>
       </label>
-    </div>
-    <div class="modal-foot">
-      <button id="mClear" class="btn btn-danger" style="margin-right:auto">清除令牌</button>
-      <button id="mC" class="btn">取消</button>
-      <button id="mO" class="btn btn-primary">保存</button>
-    </div>
-  `);
-  document.getElementById('mX').onclick = closeModal;
-  document.getElementById('mC').onclick = closeModal;
-  document.getElementById('mClear').onclick = async () => {
-    try {
-      await api.remoteConfig(r.id, {
-        remote: rm.name,
-        scope: document.getElementById('rcScope').value,
-        clear_token: true,
-      });
-      closeModal();
-      showToast('已清除令牌');
-      await ctx.reloadRepo(true);
-    } catch (err) {
-      showToast(err.message);
+    `;
+
+    const sshStatusLabel = rm.ssh_state === 'session'
+      ? '已缓存（本次会话）'
+      : rm.ssh_state === 'vault'
+        ? '已存保险库'
+        : rm.ssh_state === 'vault_locked'
+          ? '保险库已存（已锁定）'
+          : '未缓存';
+
+    const sshBodyHtml = `
+      <div class="auth-switch-bar">
+        <span>SSH 口令：<strong class="mono">${escapeHtml(sshStatusLabel)}</strong></span>
+        ${rm.ssh_state && rm.ssh_state !== 'none' ? '<button id="rcClearSSH" class="btn btn-xs btn-danger">清除口令</button>' : ''}
+      </div>
+      <label class="field-label">
+        <span>私钥路径（留空按域名匹配）</span>
+        <input id="rcSSHKey" class="field-input mono" value="${escapeHtml(rm.ssh_key_display || '')}" placeholder="~/.ssh/id_ed25519" />
+      </label>
+      <label class="field-label">
+        <span>预设 SSH 口令</span>
+        <input id="rcSSHPass" type="password" class="field-input mono" placeholder="留空不修改" autocomplete="off" />
+      </label>
+      <div class="auth-save-row">
+        <span class="muted" style="font-size:12px">记住方式</span>
+        <select id="rcSSHPersist" class="select">
+          <option value="session">本次会话</option>
+          <option value="vault">存入保险库</option>
+        </select>
+      </div>
+      ${sshAgentAvail ? `
+        <label class="chk-row">
+          <input type="checkbox" id="rcSSHAgent" checked />
+          <span>同步加载到 ssh-agent</span>
+        </label>
+      ` : ''}
+    `;
+
+    const hasDirectToken = rm.token_source === 'repo' || rm.token_source === 'host';
+
+    openModal(`
+      <div class="modal-head"><span>远端凭据 · ${escapeHtml(rm.name)}</span><button id="mX" class="mini-btn">✕</button></div>
+      <div class="modal-body field-stack">
+        <div class="mono muted truncate" style="font-size:12px" title="${escapeHtml(rm.push_url || rm.fetch_url)}">${escapeHtml(rm.push_url || rm.fetch_url)}</div>
+        ${modeSectionHtml}
+        ${isEffectiveHTTPS ? httpsBodyHtml : sshBodyHtml}
+      </div>
+      <div class="modal-foot">
+        ${isEffectiveHTTPS && hasDirectToken ? '<button id="mClear" class="btn btn-danger" style="margin-right:auto">清除令牌</button>' : ''}
+        <button id="mC" class="btn">取消</button>
+        <button id="mO" class="btn btn-primary">保存</button>
+      </div>
+    `);
+
+    document.getElementById('mX').onclick = closeModal;
+    document.getElementById('mC').onclick = closeModal;
+
+    const modeSel = document.getElementById('rcAuthMode');
+    if (modeSel) {
+      modeSel.onchange = () => {
+        selectedMode = modeSel.value;
+        render();
+      };
     }
-  };
-  document.getElementById('mO').onclick = async () => {
-    try {
-      await api.remoteConfig(r.id, {
-        remote: rm.name,
-        user: document.getElementById('rcUser')?.value.trim() || '',
-        update_user: !!document.getElementById('rcUser'),
-        token: document.getElementById('rcToken').value.trim(),
-        scope: document.getElementById('rcScope').value,
-      });
-      closeModal();
-      showToast('凭据已保存');
-      await ctx.reloadRepo(true);
-    } catch (err) {
-      showToast(err.message);
+
+    const swBtn = document.getElementById('rcSwitchProto');
+    if (swBtn) {
+      swBtn.onclick = async () => {
+        const target = rm.can_switch_to_https ? 'https' : 'ssh';
+        swBtn.disabled = true;
+        try {
+          const res = await api.remoteSwitchProtocol(r.id, rm.name, target);
+          closeModal();
+          showToast(`已切换为 ${target.toUpperCase()} · ${res.new_url}`);
+          await ctx.reloadRepo(true);
+        } catch (err) {
+          showToast(err.message);
+          if (swBtn.isConnected) swBtn.disabled = false;
+        }
+      };
     }
+
+    const clearBtn = document.getElementById('mClear');
+    if (clearBtn) {
+      clearBtn.onclick = async () => {
+        try {
+          await api.remoteConfig(r.id, {
+            remote: rm.name,
+            scope: document.getElementById('rcScope').value,
+            clear_token: true,
+          });
+          closeModal();
+          showToast('已清除令牌');
+          await ctx.reloadRepo(true);
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+    }
+
+    const clearSSHBtn = document.getElementById('rcClearSSH');
+    if (clearSSHBtn) {
+      clearSSHBtn.onclick = async () => {
+        const targetKey = rm.ssh_key_id || (rm.host ? `host:${rm.host}` : '');
+        if (!targetKey) return;
+        try {
+          await api.deleteSSHKey(targetKey, 'all');
+          closeModal();
+          showToast('已清除 SSH 口令');
+          await ctx.reloadRepo(true);
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+    }
+
+    document.getElementById('mO').onclick = async () => {
+      const btn = document.getElementById('mO');
+      btn.disabled = true;
+      try {
+        if (canSwitch && selectedMode !== (rm.remote_auth_mode || '')) {
+          await api.remoteAuthMode(r.id, rm.name, selectedMode);
+        }
+        if (isEffectiveHTTPS) {
+          const userVal = document.getElementById('rcUser')?.value.trim() || '';
+          const tokVal = document.getElementById('rcToken')?.value.trim() || '';
+          if (tokVal || userVal !== (rm.user || '')) {
+            await api.remoteConfig(r.id, {
+              remote: rm.name,
+              user: userVal,
+              update_user: userVal !== (rm.user || ''),
+              token: tokVal,
+              scope: document.getElementById('rcScope').value,
+            });
+          }
+        } else {
+          const sshPass = document.getElementById('rcSSHPass')?.value || '';
+          if (sshPass) {
+            const payload = {
+              key_id: document.getElementById('rcSSHKey')?.value.trim() || '',
+              host: rm.host || '',
+              passphrase: sshPass,
+              persist: document.getElementById('rcSSHPersist')?.value || 'session',
+              add_to_agent: !!document.getElementById('rcSSHAgent')?.checked,
+            };
+            try {
+              await api.saveSSHKey(payload);
+            } catch (err) {
+              if (isVaultRequiredError(err)) {
+                const unlocked = await openVaultUnlockModal({ code: err.code });
+                if (!unlocked.ok) {
+                  render();
+                  return;
+                }
+                await api.saveSSHKey(payload);
+              } else {
+                throw err;
+              }
+            }
+          }
+        }
+        closeModal();
+        showToast('已保存');
+        await ctx.reloadRepo(true);
+      } catch (err) {
+        showToast(err.message);
+        if (btn.isConnected) btn.disabled = false;
+      }
+    };
   };
+
+  render();
 }
 
 function openStashPushModal(r, ctx) {
@@ -799,9 +1114,16 @@ export function openCreateTagModal(r, ctx, targetRef = '', targetHint = '', remo
     try {
       await api.tagCreate(r.id, { name, target_ref, message });
       if (pushNow && remotes.length) {
-        await api.tagPush(r.id, remotes[0].name, name);
-        closeModal();
-        showToast(`已创建并推送标签 ${name}`);
+        const outcome = await runWithGitAuth(
+          () => api.tagPush(r.id, remotes[0].name, name),
+          (auth, ch) => api.tagPush(r.id, ch.remote, name, auth)
+        );
+        if (outcome.ok) {
+          closeModal();
+          showToast(`已创建并推送标签 ${name}`);
+        } else if (outcome.cancelled) {
+          showToast(`已创建本地标签 ${name}，已取消推送`);
+        }
       } else {
         closeModal();
         showToast(`已创建标签 ${name}`);

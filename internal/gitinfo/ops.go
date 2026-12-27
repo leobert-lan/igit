@@ -51,6 +51,16 @@ func ParseRemoteURL(raw string) (user, host string, isHTTPS bool) {
 			return user, host, isHTTPS
 		}
 	}
+	// 支持 ssh://[user@]host[:port]/owner/repo.git
+	if strings.HasPrefix(raw, "ssh://") {
+		if u, err := url.Parse(raw); err == nil {
+			if u.User != nil {
+				user = u.User.Username()
+			}
+			host = u.Hostname()
+			return user, host, false
+		}
+	}
 	// 支持 SCP 类似语法：git@github.com:user/repo.git
 	if strings.Contains(raw, "@") && strings.Contains(raw, ":") && !strings.Contains(raw, "://") {
 		parts := strings.SplitN(raw, "@", 2)
@@ -487,26 +497,75 @@ func GetUpstreamInfo(dir, gitExe string) (UpstreamInfo, error) {
 
 // GitAuthContext 传递给 Git 命令执行器的鉴权与环境上下文
 type GitAuthContext struct {
-	User  string
-	Token string
+	User            string
+	Token           string
+	SSHPassphrase   string
+	RemoteURL       string   // 可选：目标远端 URL，用于支持临时覆盖内嵌 HTTPS 用户名或协议改写
+	RewriteToURL    string   // 可选：临时协议改写目标 URL（通过 git -c url.<to>.insteadOf=<from> 生效，不改 .git/config）
+	ProbeAskPass    bool     // 可选：无 SSH 口令时挂载探测模式 SSH_ASKPASS，避免非交互阻塞并捕获真实提示
+	AskPassExe      string   // 可选：覆盖 askpass 程序路径（主要供单测使用，默认 os.Executable()）
+	ExtraGitConfigs []string          // 可选：额外追加的 git -c 参数（如 AndroidGit 预先 Basic Auth、Gitea 代理绕过等）
+	ExtraEnv        map[string]string // 可选：额外环境变量（如 NO_PROXY/no_proxy，自动与现有值合并）
+	Redactions      []string          // 可选：需要在错误输出中额外脱敏的敏感片段（如 base64 Basic Auth 串）
+}
+
+func (a GitAuthContext) allSecrets() []string {
+	out := make([]string, 0, 2+len(a.Redactions))
+	if a.Token != "" {
+		out = append(out, a.Token)
+	}
+	if a.SSHPassphrase != "" {
+		out = append(out, a.SSHPassphrase)
+	}
+	for _, r := range a.Redactions {
+		if r != "" {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func injectGitAuth(cmd *exec.Cmd, auth GitAuthContext) {
-	if auth.Token == "" {
+	if auth.Token == "" && auth.SSHPassphrase == "" {
+		if len(auth.ExtraEnv) > 0 {
+			cmd.Env = mergeEnv(os.Environ(), expandExtraEnv(os.Environ(), auth.ExtraEnv))
+		}
 		return
 	}
-	exe, err := os.Executable()
-	if err != nil {
+	exe := resolveAskPassExe(auth)
+	if exe == "" {
+		if len(auth.ExtraEnv) > 0 {
+			cmd.Env = mergeEnv(os.Environ(), expandExtraEnv(os.Environ(), auth.ExtraEnv))
+		}
 		return
 	}
-	env := os.Environ()
-	env = append(env,
-		"GIT_ASKPASS="+exe,
-		"IGIT_AUTH_USER="+auth.User,
-		"IGIT_AUTH_TOKEN="+auth.Token,
-		"GIT_TERMINAL_PROMPT=0",
-	)
-	cmd.Env = env
+	ov := map[string]string{
+		"IGIT_ASKPASS_MODE":   "reply",
+		"GIT_TERMINAL_PROMPT": "0",
+		"GCM_INTERACTIVE":     "never",
+	}
+	for k, v := range expandExtraEnv(os.Environ(), auth.ExtraEnv) {
+		ov[k] = v
+	}
+	var unset []string
+	if auth.Token != "" {
+		ov["GIT_ASKPASS"] = exe
+		ov["IGIT_AUTH_USER"] = auth.User
+		ov["IGIT_AUTH_TOKEN"] = auth.Token
+	} else {
+		unset = append(unset, "GIT_ASKPASS", "IGIT_AUTH_USER", "IGIT_AUTH_TOKEN")
+	}
+	if auth.SSHPassphrase != "" {
+		ov["SSH_ASKPASS"] = exe
+		ov["SSH_ASKPASS_REQUIRE"] = "force"
+		ov["IGIT_SSH_PASSPHRASE"] = auth.SSHPassphrase
+		if os.Getenv("DISPLAY") == "" {
+			ov["DISPLAY"] = ":0"
+		}
+	} else {
+		unset = append(unset, "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "IGIT_SSH_PASSPHRASE")
+	}
+	cmd.Env = mergeEnv(os.Environ(), ov, unset...)
 }
 
 // CheckFastForwardStatus 检查本地当前分支与指定远端分支的拓扑相对关系。
@@ -549,7 +608,7 @@ func GitFetchWithAuth(dir, gitExe, remote string, auth GitAuthContext) (string, 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmdArgs := []string{"-C", dir, "fetch"}
+	cmdArgs := append(buildAuthGitPrefixArgs(auth, false), "-C", dir, "fetch")
 	if remote != "" {
 		cmdArgs = append(cmdArgs, remote)
 	}
@@ -572,7 +631,7 @@ func GitFetchInteractiveWithAuth(dir, gitExe, remote string, auth GitAuthContext
 	if exe == "" {
 		return errors.New("未找到 git 可执行文件")
 	}
-	cmdArgs := []string{"-C", dir, "fetch"}
+	cmdArgs := append(buildAuthGitPrefixArgs(auth, false), "-C", dir, "fetch")
 	if remote != "" {
 		cmdArgs = append(cmdArgs, remote)
 	}
@@ -590,7 +649,7 @@ func GitPullFFOnlyWithAuth(dir, gitExe, remote, branch string, auth GitAuthConte
 	if exe == "" {
 		return errors.New("未找到 git 可执行文件")
 	}
-	cmdArgs := []string{"-C", dir, "pull", "--ff-only"}
+	cmdArgs := append(buildAuthGitPrefixArgs(auth, false), "-C", dir, "pull", "--ff-only")
 	if remote != "" {
 		cmdArgs = append(cmdArgs, remote)
 		if branch != "" {
@@ -611,7 +670,7 @@ func GitPushWithAuth(dir, gitExe, remote, branch string, extraArgs []string, aut
 	if exe == "" {
 		return errors.New("未找到 git 可执行文件")
 	}
-	cmdArgs := []string{"-C", dir, "push"}
+	cmdArgs := append(buildAuthGitPrefixArgs(auth, false), "-C", dir, "push")
 	if remote != "" {
 		cmdArgs = append(cmdArgs, remote)
 		if branch != "" {

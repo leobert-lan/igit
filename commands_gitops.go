@@ -65,11 +65,19 @@ func resolveRepoAuth(ctx *appCtx, r *state.Repo, rd gitinfo.RemoteDetail) gitinf
 	user := rd.User
 	if user == "" && rd.Host != "" && ctx.cfg.HostUsers != nil {
 		user = ctx.cfg.HostUsers[rd.Host]
+		if user == "" {
+			user = ctx.cfg.HostUsers[strings.ToLower(rd.Host)]
+		}
 	}
 	token := ctx.cfg.ResolveToken(r.ID, rd.Name, rd.Host)
+	remoteURL := rd.PushURL
+	if remoteURL == "" {
+		remoteURL = rd.FetchURL
+	}
 	return gitinfo.GitAuthContext{
-		User:  user,
-		Token: token,
+		User:      user,
+		Token:     token,
+		RemoteURL: remoteURL,
 	}
 }
 
@@ -691,7 +699,11 @@ func cmdFetch(ctx *appCtx, a args) int {
 	fmt.Printf("仓库 %s 检测到 %d 个远端，开始全量抓取更新...\n", r.Name, len(remotes))
 	success, failed := 0, 0
 	for _, rd := range remotes {
-		auth := resolveRepoAuth(ctx, r, rd)
+		auth, ok := resolveRepoAuthInteractive(ctx, r, rd, false)
+		if !ok {
+			failed++
+			continue
+		}
 		tokenHint := ""
 		if auth.Token != "" {
 			tokenHint = " [已注入Token]"
@@ -715,7 +727,10 @@ func cmdFetch(ctx *appCtx, a args) int {
 }
 
 func fetchSingleRemote(ctx *appCtx, r *state.Repo, rd gitinfo.RemoteDetail) int {
-	auth := resolveRepoAuth(ctx, r, rd)
+	auth, ok := resolveRepoAuthInteractive(ctx, r, rd, false)
+	if !ok {
+		return 1
+	}
 	tokenHint := ""
 	if auth.Token != "" {
 		tokenHint = " (采用配置 Token 免密)"
@@ -887,7 +902,10 @@ func cmdPull(ctx *appCtx, a args) int {
 	}
 
 	// 5. 执行安全快进拉取
-	auth := resolveRepoAuth(ctx, r, targetRD)
+	auth, ok := resolveRepoAuthInteractive(ctx, r, targetRD, false)
+	if !ok {
+		return 1
+	}
 	tokenHint := ""
 	if auth.Token != "" {
 		tokenHint = " (采用配置 Token 免密)"
@@ -1054,7 +1072,10 @@ func cmdPush(ctx *appCtx, a args) int {
 
 	// 3. 依次推送到目标远端
 	for _, target := range targets {
-		auth := resolveRepoAuth(ctx, r, target)
+		auth, ok := resolveRepoAuthInteractive(ctx, r, target, true)
+		if !ok {
+			continue
+		}
 		tokenHint := "如有密码提示请输入:"
 		if auth.Token != "" {
 			tokenHint = "采用配置 Token 免密推送..."

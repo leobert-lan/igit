@@ -42,6 +42,9 @@ func New(svc *service.Service) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if svc != nil {
+		auth.seqFn = svc.StateSeq
+	}
 	s := &Server{
 		svc:  svc,
 		auth: auth,
@@ -94,11 +97,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/scan", s.auth.protectAPI(s.handleScanStart))
 	mux.HandleFunc("/api/scan/status", s.auth.protectAPI(s.handleScanStatus))
 
-	// Phase 3 & 4 Repo / GitOps / Config routes
+	// Phase 3 & 4 Repo / GitOps / Config / Vault & Share routes
 	s.registerRepoRoutes(mux)
 	s.registerGitOpsRoutes(mux)
 	s.registerExtendedGitOpsRoutes(mux)
 	s.registerConfigRoutes(mux)
+	s.registerShareRoutes(mux)
 
 	sub, err := fs.Sub(webAssets, "web")
 	if err != nil {

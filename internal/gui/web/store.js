@@ -7,6 +7,9 @@ export const store = {
   roots: [],
   lastScan: null,
   scanProgress: { running: false },
+  workspaceDirty: false,
+  workspaceRendered: false,
+  savedWorkspaceScroll: { bodyTop: 0, bodyLeft: 0, sidebarTop: 0 },
 
   // Navigation & filter state
   nav: { type: 'quick', id: 'all' }, // quick: all|ungrouped|dirty|unpushed|noremote|dupes, group: name, dir: path
@@ -42,6 +45,30 @@ export const store = {
 
   draggingIds: [],
 };
+
+export function recomputeStoreTags() {
+  const counts = new Map();
+  const canon = new Map();
+  for (const r of store.repos) {
+    for (const t of (r.tags || [])) {
+      const low = t.toLowerCase();
+      if (!canon.has(low)) canon.set(low, t);
+      counts.set(low, (counts.get(low) || 0) + 1);
+    }
+  }
+  store.tags = Array.from(counts.entries())
+    .map(([low, count]) => ({ name: canon.get(low), count }))
+    .sort((a, b) => b.count - a.count || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+}
+
+export function patchStoreRepo(updatedRepo) {
+  if (!updatedRepo || !updatedRepo.id) return false;
+  const idx = store.repos.findIndex(r => r.id === updatedRepo.id);
+  if (idx < 0) return false;
+  store.repos[idx] = { ...store.repos[idx], ...updatedRepo };
+  recomputeStoreTags();
+  return true;
+}
 
 export function normPath(p) {
   return (p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();

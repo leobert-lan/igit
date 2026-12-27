@@ -26,16 +26,22 @@ export function showToast(message, opts = {}) {
   setTimeout(() => { if (el.isConnected) el.remove(); }, opts.onUndo ? 6000 : 3500);
 }
 
-export function openModal(html) {
+let currentModalOnClose = null;
+
+export function openModal(html, opts = {}) {
   const backdrop = document.getElementById('modalBackdrop');
   const card = document.getElementById('modalCard');
+  currentModalOnClose = typeof opts.onClose === 'function' ? opts.onClose : null;
   card.innerHTML = html;
   backdrop.classList.remove('hidden');
 }
 
 export function closeModal() {
+  const onClose = currentModalOnClose;
+  currentModalOnClose = null;
   document.getElementById('modalCard').classList.remove('modal-card-lg');
   document.getElementById('modalBackdrop').classList.add('hidden');
+  if (onClose) onClose();
 }
 
 export function wireModalBackdrop() {

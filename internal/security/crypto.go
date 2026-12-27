@@ -10,12 +10,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 )
 
 const appSecretSalt = "igit-credential-vault-salt-v1"
 
-func deriveKey() []byte {
-	machID := getPlatformMachineID()
+func deriveKeyWithMachID(machID string) []byte {
 	host, _ := os.Hostname()
 	user := os.Getenv("USERNAME")
 	if user == "" {
@@ -26,25 +26,56 @@ func deriveKey() []byte {
 	return h[:]
 }
 
+func deriveKey() []byte {
+	return deriveKeyWithMachID(getPlatformMachineID())
+}
+
+func sealBytes(key, plaintext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	return gcm.Seal(nonce, nonce, plaintext, nil), nil
+}
+
+func openBytes(key, data []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonceSize := gcm.NonceSize()
+	if len(data) < nonceSize {
+		return nil, errors.New("密文数据长度不足")
+	}
+	nonce, cipherText := data[:nonceSize], data[nonceSize:]
+	plain, err := gcm.Open(nil, nonce, cipherText, nil)
+	if err != nil {
+		return nil, fmt.Errorf("解密失败(密钥不匹配或密文损坏): %w", err)
+	}
+	return plain, nil
+}
+
 // Encrypt 使用 AES-256-GCM 与本机派生密钥加密明文字符串，返回 base64 编码的密文。
 func Encrypt(plaintext string) (string, error) {
 	if plaintext == "" {
 		return "", nil
 	}
-	key := deriveKey()
-	block, err := aes.NewCipher(key)
+	sealed, err := sealBytes(deriveKey(), []byte(plaintext))
 	if err != nil {
 		return "", err
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
@@ -57,23 +88,15 @@ func Decrypt(ciphertextB64 string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("密文解码失败: %w", err)
 	}
-	key := deriveKey()
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
+	plain, err := openBytes(deriveKey(), data)
+	if err == nil {
+		return string(plain), nil
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
+	// macOS 兼容：早期版本在 darwin 上未读取 IOPlatformUUID，回退尝试空 machID 派生密钥。
+	if runtime.GOOS == "darwin" && getPlatformMachineID() != "" {
+		if legacyPlain, lerr := openBytes(deriveKeyWithMachID(""), data); lerr == nil {
+			return string(legacyPlain), nil
+		}
 	}
-	nonceSize := gcm.NonceSize()
-	if len(data) < nonceSize {
-		return "", errors.New("密文数据长度不足")
-	}
-	nonce, cipherText := data[:nonceSize], data[nonceSize:]
-	plain, err := gcm.Open(nil, nonce, cipherText, nil)
-	if err != nil {
-		return "", fmt.Errorf("解密失败(密钥不匹配或密文损坏): %w", err)
-	}
-	return string(plain), nil
+	return "", err
 }

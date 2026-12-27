@@ -6,6 +6,7 @@ import (
 
 	"grscan/internal/config"
 	"grscan/internal/gitinfo"
+	"grscan/internal/service"
 	"grscan/internal/state"
 )
 
@@ -387,17 +388,18 @@ func (s *Server) handleGitOpsTagPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RepoID string `json:"repo_id"`
-		Remote string `json:"remote"`
-		Name   string `json:"name"`
+		RepoID string                      `json:"repo_id"`
+		Remote string                      `json:"remote"`
+		Name   string                      `json:"name"`
+		Auth   *service.RemoteAuthOverride `json:"auth,omitempty"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求体无效")
 		return
 	}
-	out, err := s.svc.PushTag(body.RepoID, body.Remote, body.Name)
+	out, err := s.svc.PushTagWithAuth(body.RepoID, body.Remote, body.Name, body.Auth)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeGitOpsError(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"output": out})

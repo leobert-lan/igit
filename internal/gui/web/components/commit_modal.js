@@ -1,6 +1,8 @@
 import { api } from '../api.js';
 import { store } from '../store.js';
 import { escapeHtml, showToast, openModal, closeModal } from './ui.js';
+import { isAuthRequiredError, openAuthChallengeModal } from './auth_modal.js';
+import { isVaultRequiredError, openVaultUnlockModal } from './vault_modal.js';
 
 function getDraft(repoId) {
   if (!store.commitDraftByRepo.has(repoId)) {
@@ -184,6 +186,41 @@ export function openCommitModal(detail, ctx) {
         showToast(withPush ? `已提交并推送至 ${pushTargets.join(', ')}` : '提交完成');
         await ctx.reloadRepo(true);
       } catch (err) {
+        if (isVaultRequiredError(err)) {
+          draft.message = '';
+          draft.amend = false;
+          const unlocked = await openVaultUnlockModal({ code: err.code, message: err.message });
+          if (unlocked.ok && pushTargets.length) {
+            try {
+              await api.pushRemotes(r.id, pushTargets, false);
+              showToast(`已提交并推送至 ${pushTargets.join(', ')}`);
+            } catch (perr) {
+              showToast(`提交已成功，但推送失败: ${perr.message}`);
+            }
+          } else if (pushTargets.length) {
+            showToast('提交已成功，已取消后续推送');
+          }
+          await ctx.reloadRepo(true);
+          return;
+        }
+        if (isAuthRequiredError(err)) {
+          const ch = err.data.auth_challenge;
+          if (ch.committed) {
+            draft.message = '';
+            draft.amend = false;
+          }
+          const outcome = await openAuthChallengeModal(ch, (auth, curCh) => {
+            const rem = curCh.remaining_remotes?.length ? curCh.remaining_remotes : [curCh.remote];
+            return api.pushRemotes(r.id, rem, false, auth);
+          });
+          if (outcome.ok) {
+            showToast(`已提交并推送至 ${pushTargets.join(', ')}`);
+          } else if (outcome.cancelled && ch.committed) {
+            showToast('提交已成功，已取消后续推送');
+          }
+          await ctx.reloadRepo(true);
+          return;
+        }
         showToast(err.message);
         okBtn.disabled = false;
         if (pushBtn) pushBtn.disabled = false;

@@ -8,19 +8,20 @@ import (
 	"grscan/internal/config"
 	"grscan/internal/gitinfo"
 	"grscan/internal/render"
+	"grscan/internal/service"
 	"grscan/internal/state"
 	"grscan/internal/tig"
 	"grscan/internal/util"
 )
 
 type remoteStatusDTO struct {
-	Name        string `json:"name"`
-	FetchURL    string `json:"fetch_url"`
-	PushURL     string `json:"push_url"`
-	User        string `json:"user,omitempty"`
-	Host        string `json:"host,omitempty"`
-	IsHTTPS     bool   `json:"is_https"`
-	TokenSource string `json:"token_source"` // "repo" | "host" | ""
+	Name     string `json:"name"`
+	FetchURL string `json:"fetch_url"`
+	PushURL  string `json:"push_url"`
+	User     string `json:"user,omitempty"`
+	Host     string `json:"host,omitempty"`
+	IsHTTPS  bool   `json:"is_https"`
+	service.RemoteAuthSummary
 }
 
 type repoDetailDTO struct {
@@ -115,24 +116,25 @@ func (s *Server) handleRepoDetail(w http.ResponseWriter, r *http.Request) {
 	rawRemotes, _ := gitinfo.GetRemotesDetailed(repo.Path, gitExe)
 	remotes := make([]remoteStatusDTO, 0, len(rawRemotes))
 	for _, rm := range rawRemotes {
-		src := ""
-		if cfgCopy.GetRepoToken(repo.ID, rm.Name) != "" {
-			src = "repo"
-		} else if rm.Host != "" && cfgCopy.GetHostToken(rm.Host) != "" {
-			src = "host"
-		}
+		authSum := s.svc.InspectRemoteAuthStatus(repo.ID, rm, &cfgCopy)
 		user := rm.User
+		if !rm.IsHTTPS {
+			user = ""
+		}
 		if user == "" && rm.Host != "" && cfgCopy.HostUsers != nil {
 			user = cfgCopy.HostUsers[rm.Host]
+			if user == "" {
+				user = cfgCopy.HostUsers[strings.ToLower(rm.Host)]
+			}
 		}
 		remotes = append(remotes, remoteStatusDTO{
-			Name:        rm.Name,
-			FetchURL:    rm.FetchURL,
-			PushURL:     rm.PushURL,
-			User:        user,
-			Host:        rm.Host,
-			IsHTTPS:     rm.IsHTTPS,
-			TokenSource: src,
+			Name:              rm.Name,
+			FetchURL:          rm.FetchURL,
+			PushURL:           rm.PushURL,
+			User:              user,
+			Host:              rm.Host,
+			IsHTTPS:           rm.IsHTTPS,
+			RemoteAuthSummary: authSum,
 		})
 	}
 	opState := gitinfo.GetRepoOpState(repo.Path, gitExe, changes)

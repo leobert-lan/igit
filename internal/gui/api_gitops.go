@@ -1,11 +1,34 @@
 package gui
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"grscan/internal/service"
 )
+
+func writeGitOpsError(w http.ResponseWriter, defaultStatus int, err error) {
+	var vaultErr *service.VaultRequiredError
+	if errors.As(err, &vaultErr) {
+		writeJSON(w, http.StatusLocked, map[string]any{
+			"error":        vaultErr.Error(),
+			"code":         vaultErr.Code,
+			"vault_status": vaultErr.Status,
+		})
+		return
+	}
+	var authErr *service.AuthRequiredError
+	if errors.As(err, &authErr) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error":          authErr.Error(),
+			"code":           "auth_required",
+			"auth_challenge": authErr.Challenge,
+		})
+		return
+	}
+	writeJSONError(w, defaultStatus, err.Error())
+}
 
 func (s *Server) registerGitOpsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/gitops/stage", s.auth.protectAPI(s.handleGitOpsStage))
@@ -23,6 +46,8 @@ func (s *Server) registerGitOpsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/gitops/remote/add", s.auth.protectAPI(s.handleGitOpsRemoteAdd))
 	mux.HandleFunc("/api/gitops/remote/remove", s.auth.protectAPI(s.handleGitOpsRemoteRemove))
 	mux.HandleFunc("/api/gitops/remote/config", s.auth.protectAPI(s.handleGitOpsRemoteConfig))
+	mux.HandleFunc("/api/gitops/remote/auth-mode", s.auth.protectAPI(s.handleGitOpsRemoteAuthMode))
+	mux.HandleFunc("/api/gitops/remote/switch-protocol", s.auth.protectAPI(s.handleGitOpsRemoteSwitchProtocol))
 }
 
 func (s *Server) handleGitOpsStage(w http.ResponseWriter, r *http.Request) {
@@ -168,12 +193,13 @@ func (s *Server) handleGitOpsCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RepoID      string   `json:"repo_id"`
-		Message     string   `json:"message"`
-		Amend       bool     `json:"amend"`
-		StageAll    bool     `json:"stage_all"`
-		StagedOnly  bool     `json:"staged_only"`
-		PushRemotes []string `json:"push_remotes"`
+		RepoID      string                      `json:"repo_id"`
+		Message     string                      `json:"message"`
+		Amend       bool                        `json:"amend"`
+		StageAll    bool                        `json:"stage_all"`
+		StagedOnly  bool                        `json:"staged_only"`
+		PushRemotes []string                    `json:"push_remotes"`
+		Auth        *service.RemoteAuthOverride `json:"auth,omitempty"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求体无效")
@@ -185,9 +211,10 @@ func (s *Server) handleGitOpsCommit(w http.ResponseWriter, r *http.Request) {
 		StageAll:    body.StageAll,
 		StagedOnly:  body.StagedOnly,
 		PushRemotes: body.PushRemotes,
+		Auth:        body.Auth,
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeGitOpsError(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -199,17 +226,18 @@ func (s *Server) handleGitOpsFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RepoID string `json:"repo_id"`
-		Remote string `json:"remote"`
-		Prune  bool   `json:"prune"`
+		RepoID string                      `json:"repo_id"`
+		Remote string                      `json:"remote"`
+		Prune  bool                        `json:"prune"`
+		Auth   *service.RemoteAuthOverride `json:"auth,omitempty"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求体无效")
 		return
 	}
-	out, err := s.svc.FetchRepoOpts(body.RepoID, body.Remote, body.Prune)
+	out, err := s.svc.FetchRepoWithAuth(body.RepoID, body.Remote, body.Prune, body.Auth)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeGitOpsError(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"output": out})
@@ -221,16 +249,17 @@ func (s *Server) handleGitOpsPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RepoID string `json:"repo_id"`
-		Remote string `json:"remote"`
+		RepoID string                      `json:"repo_id"`
+		Remote string                      `json:"remote"`
+		Auth   *service.RemoteAuthOverride `json:"auth,omitempty"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求体无效")
 		return
 	}
-	out, err := s.svc.PullRepoFFOnly(body.RepoID, body.Remote)
+	out, err := s.svc.PullRepoFFOnlyWithAuth(body.RepoID, body.Remote, body.Auth)
 	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
+		writeGitOpsError(w, http.StatusConflict, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"output": out})
@@ -242,17 +271,18 @@ func (s *Server) handleGitOpsPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RepoID   string   `json:"repo_id"`
-		Remotes  []string `json:"remotes"`
-		WithTags bool     `json:"with_tags"`
+		RepoID   string                      `json:"repo_id"`
+		Remotes  []string                    `json:"remotes"`
+		WithTags bool                        `json:"with_tags"`
+		Auth     *service.RemoteAuthOverride `json:"auth,omitempty"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求体无效")
 		return
 	}
-	out, err := s.svc.PushRepoOpts(body.RepoID, body.Remotes, body.WithTags)
+	out, err := s.svc.PushRepoWithAuth(body.RepoID, body.Remotes, body.WithTags, body.Auth)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeGitOpsError(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"output": out})
@@ -342,4 +372,50 @@ func (s *Server) handleGitOpsRemoteConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGitOpsRemoteAuthMode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		RepoID string `json:"repo_id"`
+		Remote string `json:"remote"`
+		Mode   string `json:"mode"` // "" | "auto" | "pat" | "ssh"
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "请求体无效")
+		return
+	}
+	if err := s.svc.SetRemoteAuthMode(body.RepoID, body.Remote, body.Mode); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleGitOpsRemoteSwitchProtocol(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		RepoID   string `json:"repo_id"`
+		Remote   string `json:"remote"`
+		Protocol string `json:"protocol"` // "https" | "ssh"
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "请求体无效")
+		return
+	}
+	oldURL, newURL, err := s.svc.SwitchRemoteProtocol(body.RepoID, body.Remote, body.Protocol)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"old_url": oldURL,
+		"new_url": newURL,
+	})
 }

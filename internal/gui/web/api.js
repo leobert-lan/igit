@@ -1,3 +1,43 @@
+let inFlightWrites = 0;
+const ownedSeqs = new Set();
+const idleListeners = new Set();
+
+function recordOwnedSeqRange(resp) {
+  const start = parseInt(resp.headers.get('X-IGIT-Seq-Start') || '0', 10);
+  const end = parseInt(resp.headers.get('X-IGIT-Seq-End') || '0', 10);
+  if (end > start) {
+    for (let q = start + 1; q <= end; q++) {
+      ownedSeqs.add(q);
+    }
+    if (ownedSeqs.size > 240) {
+      const sorted = Array.from(ownedSeqs).sort((a, b) => a - b);
+      for (let i = 0; i < sorted.length - 120; i++) {
+        ownedSeqs.delete(sorted[i]);
+      }
+    }
+  }
+}
+
+export function hasInFlightWrites() {
+  return inFlightWrites > 0;
+}
+
+export function isOwnedStateSeq(seq) {
+  return !!seq && ownedSeqs.has(seq);
+}
+
+export function onWritesIdle(fn) {
+  idleListeners.add(fn);
+  return () => idleListeners.delete(fn);
+}
+
+function isStateTrackingWrite(method, path) {
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+  // /api/scan 是异步任务，状态变更在后台完成后通过 SSE 通知
+  if (path === '/api/scan') return false;
+  return true;
+}
+
 async function request(method, path, body) {
   const opts = {
     method,
@@ -8,12 +48,30 @@ async function request(method, path, body) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
-  const resp = await fetch(path, opts);
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(data.error || `HTTP ${resp.status}`);
+  const trackWrite = isStateTrackingWrite(method, path);
+  if (trackWrite) inFlightWrites++;
+  try {
+    const resp = await fetch(path, opts);
+    if (trackWrite) recordOwnedSeqRange(resp);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(data.error || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      err.code = data.code || '';
+      err.data = data;
+      throw err;
+    }
+    return data;
+  } finally {
+    if (trackWrite) {
+      inFlightWrites = Math.max(0, inFlightWrites - 1);
+      if (inFlightWrites === 0) {
+        for (const fn of idleListeners) {
+          try { fn(); } catch {}
+        }
+      }
+    }
   }
-  return data;
 }
 
 export const api = {
@@ -83,9 +141,12 @@ export const api = {
   ignoreAdd: (repo_id, patterns, opts = {}) => request('POST', '/api/gitops/ignore', { repo_id, patterns, ...opts }),
   commitAll: (repo_id, message) => request('POST', '/api/gitops/commit', { repo_id, message }),
   commitFlexible: (repo_id, payload) => request('POST', '/api/gitops/commit', { repo_id, ...payload }),
-  fetchRemotes: (repo_id, remote = '', prune = false) => request('POST', '/api/gitops/fetch', { repo_id, remote, prune }),
-  pullFFOnly: (repo_id, remote = '') => request('POST', '/api/gitops/pull', { repo_id, remote }),
-  pushRemotes: (repo_id, remotes, with_tags = false) => request('POST', '/api/gitops/push', { repo_id, remotes, with_tags }),
+  fetchRemotes: (repo_id, remote = '', prune = false, auth = null) =>
+    request('POST', '/api/gitops/fetch', auth ? { repo_id, remote, prune, auth } : { repo_id, remote, prune }),
+  pullFFOnly: (repo_id, remote = '', auth = null) =>
+    request('POST', '/api/gitops/pull', auth ? { repo_id, remote, auth } : { repo_id, remote }),
+  pushRemotes: (repo_id, remotes, with_tags = false, auth = null) =>
+    request('POST', '/api/gitops/push', auth ? { repo_id, remotes, with_tags, auth } : { repo_id, remotes, with_tags }),
   checkoutBranch: (repo_id, payload) => request('POST', '/api/gitops/checkout', { repo_id, ...payload }),
   branchCreate: (repo_id, payload) => request('POST', '/api/gitops/branch/create', { repo_id, ...payload }),
   branchRename: (repo_id, old_name, new_name) => request('POST', '/api/gitops/branch/rename', { repo_id, old_name, new_name }),
@@ -98,6 +159,8 @@ export const api = {
   remoteAdd: (repo_id, name, url) => request('POST', '/api/gitops/remote/add', { repo_id, name, url }),
   remoteRemove: (repo_id, name) => request('POST', '/api/gitops/remote/remove', { repo_id, name }),
   remoteConfig: (repo_id, payload) => request('POST', '/api/gitops/remote/config', { repo_id, ...payload }),
+  remoteAuthMode: (repo_id, remote, mode) => request('POST', '/api/gitops/remote/auth-mode', { repo_id, remote, mode }),
+  remoteSwitchProtocol: (repo_id, remote, protocol) => request('POST', '/api/gitops/remote/switch-protocol', { repo_id, remote, protocol }),
   remoteSetUrl: (repo_id, name, url) => request('POST', '/api/gitops/remote/set-url', { repo_id, name, url }),
   remoteRename: (repo_id, old_name, new_name) => request('POST', '/api/gitops/remote/rename', { repo_id, old_name, new_name }),
   stashDiff: (id, ref) => request('GET', `/api/repo/stash/diff?id=${encodeURIComponent(id)}&ref=${encodeURIComponent(ref)}`),
@@ -106,7 +169,29 @@ export const api = {
   stashDrop: (repo_id, ref) => request('POST', '/api/gitops/stash/drop', { repo_id, ref }),
   tagCreate: (repo_id, payload) => request('POST', '/api/gitops/tag/create', { repo_id, ...payload }),
   tagDelete: (repo_id, name) => request('POST', '/api/gitops/tag/delete', { repo_id, name }),
-  tagPush: (repo_id, remote, name) => request('POST', '/api/gitops/tag/push', { repo_id, remote, name }),
+  tagPush: (repo_id, remote, name, auth = null) =>
+    request('POST', '/api/gitops/tag/push', auth ? { repo_id, remote, name, auth } : { repo_id, remote, name }),
+
+  // Vault, Providers & Share APIs
+  vaultStatus: () => request('GET', '/api/vault/status'),
+  vaultInit: (payload) => request('POST', '/api/vault/init', payload),
+  vaultUnlock: (password) => request('POST', '/api/vault/unlock', { password }),
+  vaultLock: () => request('POST', '/api/vault/lock', {}),
+  vaultChangePassword: (old_password, new_password) => request('POST', '/api/vault/password', { old_password, new_password }),
+  vaultSetProtection: (payload) => request('POST', '/api/vault/protection', payload),
+  vaultSetAutoLock: (auto_lock_minutes) => request('POST', '/api/vault/autolock', { auto_lock_minutes }),
+  listProviders: () => request('GET', '/api/providers'),
+  saveProvider: (payload) => request('POST', '/api/providers/save', payload),
+  deleteProvider: (id) => request('POST', '/api/providers/delete', { id }),
+  testProvider: (payload) => request('POST', '/api/providers/test', payload),
+  updateAndroidEndpoint: (id, base_url, sync_remotes) => request('POST', '/api/providers/android-endpoint', { id, base_url, sync_remotes }),
+  mintGiteaToken: (payload) => request('POST', '/api/providers/gitea/mint-token', payload),
+  listSSHKeys: () => request('GET', '/api/ssh-keys'),
+  saveSSHKey: (payload) => request('POST', '/api/ssh-keys/save', payload),
+  deleteSSHKey: (key_id, scope = 'all') => request('POST', '/api/ssh-keys/delete', { key_id, scope }),
+  clearSSHSession: () => request('POST', '/api/ssh-keys/clear-session', {}),
+  sharePrepare: (repo_id, profile_id) => request('POST', '/api/share/prepare', { repo_id, profile_id }),
+  shareExecute: (payload) => request('POST', '/api/share/execute', payload),
 };
 
 export function connectEvents(handlers) {

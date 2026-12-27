@@ -28,8 +28,8 @@ const helpOverviewText = `igit - 本地 git 仓库扫描与整理工具 (v` + ve
   浏览 (Explore)      list | tree | grep | stats
   整理 (Triage)       tag | group | status | note | set
   动作 (Actions)      open | tig | gui | export
-  自管理 (GitOps)     ignore | remote | branches | fetch | pull | commit | push
-  配置 (Config)       scan | config | dirs (hide/fold) | prune
+  自管理 (GitOps)     ignore | remote | branches | fetch | pull | commit | push | share
+  配置 (Config)       scan | config | vault | provider | dirs (hide/fold) | prune
 
 通用选项:
   --home <dir>        指定数据目录 (默认 ~/.igit)
@@ -398,6 +398,43 @@ var commandHelps = map[string]string{
   • 所有 checkout 操作均强制执行 2 次确认，防止误切换`,
 
 	"branch": `igit branches - 查看本地/远端分支并安全切换 (branches 的别名，详见 igit help branches)`,
+
+	"vault": `igit vault - 管理受保护密钥保险库（默认开启主密码保护，可设置关闭）
+
+用法:
+  vault                     进入交互式保险库控制中心 (推荐)
+  vault status              查看保护模式与解锁状态
+  vault init [--unprotected] 初始化保险库 (默认开启主密码保护)
+  vault unlock | lock       解锁或立即锁定保险库
+  vault passwd              修改主密码 (不重加密已有平台密钥)
+  vault protect on|off      开启或关闭主密码保护模式
+  vault autolock <分钟>     设置无操作自动锁定时间 (0 表示会话内不超时)`,
+
+	"provider": `igit provider - 管理 GitHub / Gitee / Gitea / AndroidGit 平台目标与 PAT 密钥
+
+用法:
+  provider                  进入交互式平台目标管理中心 (亦可在 config 中心进入)
+  provider list             列出所有已配置发布目标
+  provider add [平台]       交互式添加/编辑目标 (github | gitee | gitea | android)
+  provider test <目标>      测试目标连通性与 Token 权限
+  provider guide <平台>     输出 PAT 令牌创建页面与权限建议
+  provider endpoint <id> <url> [--sync-remotes]
+                            更新 AndroidGit 手机动态地址，可选批量迁移关联仓库远端
+  provider rm <id>          删除平台目标`,
+
+	"share": `igit share - 将本地仓库一键分享到 GitHub / Gitee / Gitea / AndroidGit
+
+用法:
+  share                     交互式选择目标并执行建仓、绑远端与安全推送
+  share [on] github         分享到 GitHub (默认私有，自动防私密仓误推公网)
+  share [on] gitee          分享到 Gitee (默认私有，自动防私密仓误推公网)
+  share [on] gitea          分享到自托管 Gitea (如 Jetson，支持自动创建私有组织)
+  share [on] android        分享到手机 AndroidGit 摆渡机 (注入 X-Git-* 元数据与 syncer-meta 孤儿分支)
+
+常用非交互选项:
+  --owner=X  --name=X  --desc=X  --private/--public  --remote=X  --protocol=https|ssh
+  --push=current|all|none  --tags  --attach  --overwrite-remote
+  --namespace=X  --group=X  --target-org=X  --syncer-meta/--no-syncer-meta  -y`,
 }
 
 var helpTopics = map[string]string{

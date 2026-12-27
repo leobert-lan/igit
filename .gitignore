@@ -8,3 +8,6 @@
 /igit.exe
 /igit.exe~
 /igit.prev.exe
+/dist/
+/.tmp
+

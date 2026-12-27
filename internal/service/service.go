@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"grscan/internal/config"
@@ -14,6 +15,7 @@ import (
 	"grscan/internal/scan"
 	"grscan/internal/scope"
 	"grscan/internal/search"
+	"grscan/internal/security"
 	"grscan/internal/state"
 	"grscan/internal/util"
 )
@@ -22,6 +24,15 @@ import (
 type Event struct {
 	Type string `json:"type"`
 	Data any    `json:"data,omitempty"`
+}
+
+// StateChangeEvent 描述状态变更的来源、影响范围与单调递增序列号，供 GUI 精确局部刷新。
+type StateChangeEvent struct {
+	Source string `json:"source"`            // "local" | "external"
+	Scope  string `json:"scope"`             // "repo" | "workspace"
+	RepoID string `json:"repo_id,omitempty"` // 仅当 Scope == "repo" 时存在
+	Kind   string `json:"kind,omitempty"`    // "note" | "tag" | "gitops" | "group" | "dir_rule" | "scan" | "external"
+	Seq    uint64 `json:"seq"`
 }
 
 // ScanProgress 描述后台扫描任务状态。
@@ -56,17 +67,37 @@ type Service struct {
 
 	scanMu   sync.Mutex
 	scanStat ScanProgress
+	stateSeq atomic.Uint64
+	vault    *security.VaultSession
+	sshCache *security.SSHPassphraseCache
+}
+
+// VaultSession 返回当前进程共享的保险库会话。
+func (s *Service) VaultSession() *security.VaultSession {
+	return s.vault
+}
+
+// SSHCache 返回当前进程共享的 SSH 口令内存缓存。
+func (s *Service) SSHCache() *security.SSHPassphraseCache {
+	return s.sshCache
+}
+
+// StateSeq 返回当前进程内状态变更的单调递增序列号。
+func (s *Service) StateSeq() uint64 {
+	return s.stateSeq.Load()
 }
 
 // New 创建共享服务实例，复用调用方已经载入的 cfg 和 st 指针，保证 REPL 同进程内嵌 GUI 共享内存视图。
 func New(home, cfgPath, stPath string, cfg *config.Config, st *state.State) *Service {
 	s := &Service{
-		home:    home,
-		cfgPath: cfgPath,
-		stPath:  stPath,
-		cfg:     cfg,
-		st:      st,
-		subs:    map[int]func(Event){},
+		home:     home,
+		cfgPath:  cfgPath,
+		stPath:   stPath,
+		cfg:      cfg,
+		st:       st,
+		subs:     map[int]func(Event){},
+		vault:    security.NewVaultSession(),
+		sshCache: security.NewSSHPassphraseCache(),
 	}
 	s.stModTime = fileModTime(stPath)
 	s.cfgModTime = fileModTime(cfgPath)
@@ -131,9 +162,21 @@ func (s *Service) StartWatcher(ctx context.Context) {
 func (s *Service) SyncFromDiskIfChanged() bool {
 	s.mu.Lock()
 	changed := s.syncLocked()
+	var seq uint64
+	if changed {
+		seq = s.stateSeq.Add(1)
+	}
 	s.mu.Unlock()
 	if changed {
-		s.broadcast(Event{Type: "state_changed", Data: map[string]string{"source": "external"}})
+		s.broadcast(Event{
+			Type: "state_changed",
+			Data: StateChangeEvent{
+				Source: "external",
+				Scope:  "workspace",
+				Kind:   "external",
+				Seq:    seq,
+			},
+		})
 	}
 	return changed
 }
@@ -173,6 +216,14 @@ func (s *Service) Read(fn func(cfg *config.Config, st *state.State)) {
 
 // MutateState 在写锁下先同步外部变更，再执行修改、原子写盘并广播事件。
 func (s *Service) MutateState(fn func(st *state.State) error) error {
+	return s.MutateStateWithMeta(StateChangeEvent{
+		Source: "local",
+		Scope:  "workspace",
+	}, fn)
+}
+
+// MutateStateWithMeta 在写锁下修改并保存状态，同时携带细粒度变更元信息广播 SSE 事件。
+func (s *Service) MutateStateWithMeta(meta StateChangeEvent, fn func(st *state.State) error) error {
 	s.mu.Lock()
 	s.syncLocked()
 	if err := fn(s.st); err != nil {
@@ -184,8 +235,17 @@ func (s *Service) MutateState(fn func(st *state.State) error) error {
 		return err
 	}
 	s.stModTime = fileModTime(s.stPath)
+	seq := s.stateSeq.Add(1)
 	s.mu.Unlock()
-	s.broadcast(Event{Type: "state_changed", Data: map[string]string{"source": "local"}})
+
+	if meta.Source == "" {
+		meta.Source = "local"
+	}
+	if meta.Scope == "" {
+		meta.Scope = "workspace"
+	}
+	meta.Seq = seq
+	s.broadcast(Event{Type: "state_changed", Data: meta})
 	return nil
 }
 
@@ -342,7 +402,12 @@ func (s *Service) RefreshRepo(repoID string) (*state.Repo, error) {
 		return nil, fmt.Errorf("检测仓库失败: %s", r.Path)
 	}
 	var out *state.Repo
-	err := s.MutateState(func(st *state.State) error {
+	err := s.MutateStateWithMeta(StateChangeEvent{
+		Source: "local",
+		Scope:  "repo",
+		RepoID: repoID,
+		Kind:   "gitops",
+	}, func(st *state.State) error {
 		for _, cur := range st.Repos {
 			if cur.ID == repoID {
 				cur.Branch = updated.Branch
@@ -463,7 +528,11 @@ func (s *Service) StartScanAsync(roots []string, fast, deep, withSize bool) erro
 			seen[r.ID] = true
 		}
 		var added, missing int
-		saveErr := s.MutateState(func(st *state.State) error {
+		saveErr := s.MutateStateWithMeta(StateChangeEvent{
+			Source: "local",
+			Scope:  "workspace",
+			Kind:   "scan",
+		}, func(st *state.State) error {
 			noMissing := append([]string{}, ignoredIDs...)
 			noMissing = append(noMissing, st.HiddenPaths()...)
 			noMissing = append(noMissing, excludePaths...)

@@ -7,16 +7,46 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
 const (
 	sessionCookieName = "igit_session"
 	tokenHeaderName   = "X-IGIT-Token"
+	seqStartHeader    = "X-IGIT-Seq-Start"
+	seqEndHeader      = "X-IGIT-Seq-End"
 )
 
 type authGuard struct {
 	token string
+	seqFn func() uint64
+}
+
+type seqHeaderWriter struct {
+	http.ResponseWriter
+	startSeq    uint64
+	seqFn       func() uint64
+	wroteHeader bool
+}
+
+func (w *seqHeaderWriter) WriteHeader(statusCode int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		if w.seqFn != nil {
+			h := w.Header()
+			h.Set(seqStartHeader, strconv.FormatUint(w.startSeq, 10))
+			h.Set(seqEndHeader, strconv.FormatUint(w.seqFn(), 10))
+		}
+	}
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *seqHeaderWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
 }
 
 func newAuthGuard() (*authGuard, error) {
@@ -114,6 +144,15 @@ func (a *authGuard) protectAPI(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if !a.hasValidSession(r) {
 			writeJSONError(w, http.StatusUnauthorized, "未授权会话，请通过 igit gui 重新打开")
+			return
+		}
+		if a.seqFn != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			sw := &seqHeaderWriter{
+				ResponseWriter: w,
+				startSeq:       a.seqFn(),
+				seqFn:          a.seqFn,
+			}
+			next(sw, r)
 			return
 		}
 		next(w, r)

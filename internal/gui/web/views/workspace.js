@@ -55,7 +55,79 @@ function grepHitsHtml(repoId) {
     </span>`).join('')}</div>`;
 }
 
-export function renderWorkspace(actions) {
+function updateBatchBar() {
+  const batchBar = document.getElementById('batchBar');
+  if (!batchBar) return;
+  if (store.selectedIds.size > 0) {
+    batchBar.classList.remove('hidden');
+    document.getElementById('batchCount').textContent = String(store.selectedIds.size);
+    const sel = document.getElementById('batchGroupSelect');
+    const prevVal = sel.value;
+    const html = store.groups.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join('') +
+      '<option value="">未分组</option>';
+    if (sel.innerHTML !== html) {
+      sel.innerHTML = html;
+      if (prevVal && Array.from(sel.options).some(o => o.value === prevVal)) {
+        sel.value = prevVal;
+      }
+    }
+  } else {
+    batchBar.classList.add('hidden');
+  }
+}
+
+/**
+ * 原地同步勾选状态与批量操作栏，不重建侧栏或仓库列表 DOM，不丢失滚动位置。
+ */
+export function syncSelectionUI() {
+  updateBatchBar();
+  const body = document.getElementById('workspaceBody');
+  if (!body) return;
+  const rows = body.querySelectorAll('[data-repo-id]');
+  rows.forEach((el) => {
+    const id = el.getAttribute('data-repo-id');
+    const checked = store.selectedIds.has(id);
+    el.classList.toggle('selected', checked);
+    const chk = el.querySelector('.r-chk');
+    if (chk && chk.checked !== checked) chk.checked = checked;
+  });
+  const chkAll = body.querySelector('#chkAll');
+  if (chkAll) {
+    const repos = getFilteredRepos();
+    chkAll.checked = repos.length > 0 && repos.every(r => store.selectedIds.has(r.id));
+  }
+}
+
+function captureBodyScroll(body) {
+  const kanbanCols = new Map();
+  body.querySelectorAll('.kanban-col[data-col-key]').forEach((col) => {
+    const colBody = col.querySelector('.kanban-col-body');
+    if (colBody) kanbanCols.set(col.getAttribute('data-col-key'), colBody.scrollTop);
+  });
+  return {
+    top: body.scrollTop,
+    left: body.scrollLeft,
+    kanbanLeft: body.querySelector('.kanban')?.scrollLeft || 0,
+    kanbanCols,
+  };
+}
+
+function restoreBodyScroll(body, snap) {
+  if (!snap) return;
+  body.scrollTop = snap.top;
+  body.scrollLeft = snap.left;
+  const kb = body.querySelector('.kanban');
+  if (kb && snap.kanbanLeft) kb.scrollLeft = snap.kanbanLeft;
+  if (snap.kanbanCols?.size) {
+    body.querySelectorAll('.kanban-col[data-col-key]').forEach((col) => {
+      const top = snap.kanbanCols.get(col.getAttribute('data-col-key'));
+      const colBody = col.querySelector('.kanban-col-body');
+      if (colBody && typeof top === 'number') colBody.scrollTop = top;
+    });
+  }
+}
+
+export function renderWorkspace(actions, opts = {}) {
   const repos = getFilteredRepos();
 
   document.getElementById('scopeTitle').textContent = store.viewMode === 'kanban' ? '看板' : currentScopeLabel();
@@ -83,19 +155,17 @@ export function renderWorkspace(actions) {
     b.classList.toggle('active', b.dataset.view === store.viewMode);
   });
 
-  // Batch bar
-  const batchBar = document.getElementById('batchBar');
-  if (store.selectedIds.size > 0) {
-    batchBar.classList.remove('hidden');
-    document.getElementById('batchCount').textContent = String(store.selectedIds.size);
-    const sel = document.getElementById('batchGroupSelect');
-    sel.innerHTML = store.groups.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join('') +
-      '<option value="">未分组</option>';
-  } else {
-    batchBar.classList.add('hidden');
-  }
+  updateBatchBar();
+  renderWorkspaceBodyOnly(actions, { preserveScroll: !!opts.preserveScroll, repos });
+  store.workspaceRendered = true;
+}
 
+export function renderWorkspaceBodyOnly(actions, opts = {}) {
   const body = document.getElementById('workspaceBody');
+  if (!body) return;
+  const snap = opts.preserveScroll ? captureBodyScroll(body) : null;
+  const repos = opts.repos || getFilteredRepos();
+
   if (store.viewMode === 'kanban') {
     renderKanban(body, actions);
   } else if (store.viewMode === 'tree') {
@@ -103,6 +173,7 @@ export function renderWorkspace(actions) {
   } else {
     renderList(body, repos, actions);
   }
+  if (snap) restoreBodyScroll(body, snap);
 }
 
 function renderList(container, repos, actions) {
@@ -155,7 +226,7 @@ function renderList(container, repos, actions) {
   head.querySelector('#chkAll').onchange = (e) => {
     if (e.target.checked) repos.forEach(r => store.selectedIds.add(r.id));
     else repos.forEach(r => store.selectedIds.delete(r.id));
-    actions.render();
+    syncSelectionUI();
   };
   panel.appendChild(head);
 
@@ -174,7 +245,7 @@ function renderList(container, repos, actions) {
       `;
       fr.onclick = () => {
         store.expandedFolded.add(item.key);
-        actions.render();
+        renderWorkspaceBodyOnly(actions, { preserveScroll: true });
       };
       panel.appendChild(fr);
       continue;
@@ -185,6 +256,7 @@ function renderList(container, repos, actions) {
     const row = document.createElement('div');
     row.draggable = true;
     row.className = `repo-row ${checked ? 'selected' : ''}`;
+    row.setAttribute('data-repo-id', r.id);
     row.innerHTML = `
       <input type="checkbox" class="r-chk" style="margin-top:3px" ${checked ? 'checked' : ''} />
       <span class="grip">⋮⋮</span>
@@ -210,7 +282,7 @@ function renderList(container, repos, actions) {
     row.querySelector('.r-chk').onchange = (e) => {
       if (e.target.checked) store.selectedIds.add(r.id);
       else store.selectedIds.delete(r.id);
-      actions.render();
+      syncSelectionUI();
     };
     row.querySelector('.repo-link').onclick = () => actions.enterRepo(r.id, queueIds);
     row.addEventListener('dragstart', (e) => { row.classList.add('dragging'); startDrag(e, r.id); });
@@ -245,7 +317,7 @@ function renderTree(container, repos, actions) {
     panel.innerHTML = `
       <div class="tree-head">
         <span style="display:flex;align-items:center;gap:7px;min-width:0">
-          <span>${collapsed ? '▸' : '▾'}</span>
+          <span class="tree-caret-ico">${collapsed ? '▸' : '▾'}</span>
           <span class="mono truncate">📂 ${escapeHtml(dir)}</span>
           <span class="badge mono">${list.length}</span>
         </span>
@@ -253,23 +325,27 @@ function renderTree(container, repos, actions) {
       </div>
       <div class="tree-list ${collapsed ? 'hidden' : ''}"></div>
     `;
+    const caretEl = panel.querySelector('.tree-caret-ico');
+    const listEl = panel.querySelector('.tree-list');
     panel.querySelector('.tree-head').onclick = (e) => {
       if (e.target.closest('button')) return;
-      if (collapsed) store.collapsedTreeDirs.delete(dir);
-      else store.collapsedTreeDirs.add(dir);
-      actions.render();
+      const nowCollapsed = !store.collapsedTreeDirs.has(dir);
+      if (nowCollapsed) store.collapsedTreeDirs.add(dir);
+      else store.collapsedTreeDirs.delete(dir);
+      listEl.classList.toggle('hidden', nowCollapsed);
+      caretEl.textContent = nowCollapsed ? '▸' : '▾';
     };
     panel.querySelector('.sel-all-btn').onclick = (e) => {
       e.stopPropagation();
       list.forEach(r => store.selectedIds.add(r.id));
-      actions.render();
+      syncSelectionUI();
     };
-    const listEl = panel.querySelector('.tree-list');
     for (const r of list) {
       const checked = store.selectedIds.has(r.id);
       const row = document.createElement('div');
       row.draggable = true;
       row.className = `repo-row ${checked ? 'selected' : ''}`;
+      row.setAttribute('data-repo-id', r.id);
       row.innerHTML = `
         <input type="checkbox" class="r-chk" style="margin-top:3px" ${checked ? 'checked' : ''} />
         <span class="grip">⋮⋮</span>
@@ -286,7 +362,7 @@ function renderTree(container, repos, actions) {
       row.querySelector('.r-chk').onchange = (e) => {
         if (e.target.checked) store.selectedIds.add(r.id);
         else store.selectedIds.delete(r.id);
-        actions.render();
+        syncSelectionUI();
       };
       row.querySelector('.repo-link').onclick = () => actions.enterRepo(r.id, queueIds);
       row.addEventListener('dragstart', (e) => { row.classList.add('dragging'); startDrag(e, r.id); });
@@ -325,6 +401,7 @@ function renderKanban(container, actions) {
     const items = pool.filter(r => (r.group || '').toLowerCase() === col.key.toLowerCase());
     const colEl = document.createElement('div');
     colEl.className = 'kanban-col';
+    colEl.setAttribute('data-col-key', col.key.toLowerCase());
     colEl.innerHTML = `
       <div class="kanban-col-head">
         <span class="truncate">${escapeHtml(col.title)}</span>
@@ -343,6 +420,7 @@ function renderKanban(container, actions) {
         const card = document.createElement('div');
         card.draggable = true;
         card.className = `k-card ${checked ? 'selected' : ''}`;
+        card.setAttribute('data-repo-id', r.id);
         card.innerHTML = `
           <div class="k-card-top">
             <div class="k-card-title">
@@ -359,7 +437,7 @@ function renderKanban(container, actions) {
         card.querySelector('.r-chk').onchange = (e) => {
           if (e.target.checked) store.selectedIds.add(r.id);
           else store.selectedIds.delete(r.id);
-          actions.render();
+          syncSelectionUI();
         };
         card.querySelector('.repo-link').onclick = () => actions.enterRepo(r.id, queueIds);
         card.addEventListener('dragstart', (e) => { card.classList.add('dragging'); startDrag(e, r.id); });

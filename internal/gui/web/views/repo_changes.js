@@ -8,10 +8,16 @@ import { openCommitModal } from '../components/commit_modal.js';
 
 let diffCache = null;
 let diffTargetKey = '';
+let renderedDiffSig = '';
 let collapsedChangeDirs = new Set();
 
 export function resetChangesState() {
   diffCache = null;
+  diffTargetKey = '';
+  renderedDiffSig = '';
+}
+
+export function invalidateChangeDiff() {
   diffTargetKey = '';
 }
 
@@ -24,26 +30,67 @@ export function firstChangeTarget(changes) {
   return null;
 }
 
-export async function loadSelectedChangeDiff(repoId, ctx) {
+export function findBestChangeTarget(changes, prevTarget) {
+  if (!changes) return null;
+  const sections = [
+    ['conflict', changes.conflicts || []],
+    ['staged', changes.staged || []],
+    ['unstaged', changes.unstaged || []],
+    ['untracked', changes.untracked || []],
+  ];
+  if (prevTarget) {
+    const exactList = sections.find(([sec]) => sec === prevTarget.section)?.[1] || [];
+    if (exactList.some(x => x.path === prevTarget.path)) {
+      return prevTarget;
+    }
+    // 文件在 staged/unstaged 间移动时（例如点击 + 暂存），优先跟随同一路径
+    for (const [sec, list] of sections) {
+      if (list.some(x => x.path === prevTarget.path)) {
+        return { section: sec, path: prevTarget.path };
+      }
+    }
+  }
+  return firstChangeTarget(changes);
+}
+
+export async function loadSelectedChangeDiff(repoId, ctx, opts = {}) {
   const sel = store.selectedDiff;
+  const body = document.getElementById('rTabBody');
   if (!sel) {
     diffCache = null;
+    diffTargetKey = '';
+    if (store.repoTab === 'changes' && store.repoDetail) {
+      renderChangesDiffPanel(body, store.repoDetail, ctx);
+    }
     return;
   }
   const key = `${repoId}:${sel.section}:${sel.path}`;
-  if (diffCache && diffTargetKey === key) return;
+  if (!opts.force && diffCache && diffTargetKey === key) {
+    if (store.repoTab === 'changes' && store.repoDetail) {
+      renderChangesDiffPanel(body, store.repoDetail, ctx);
+    }
+    return;
+  }
+  const sameTarget = diffTargetKey === key;
   diffTargetKey = key;
-  diffCache = null;
+  if (!opts.silent || !sameTarget) {
+    diffCache = null;
+    renderedDiffSig = '';
+  }
   try {
     const res = await api.repoDiff(repoId, sel.path, sel.section);
     if (store.activeRepoId === repoId && store.selectedDiff?.path === sel.path && store.selectedDiff?.section === sel.section) {
       diffCache = res;
-      if (store.repoTab === 'changes') ctx.rerenderTab();
+      if (store.repoTab === 'changes' && store.repoDetail) {
+        renderChangesDiffPanel(document.getElementById('rTabBody'), store.repoDetail, ctx);
+      }
     }
   } catch (err) {
     if (store.activeRepoId === repoId) {
       diffCache = { diff: err.message };
-      if (store.repoTab === 'changes') ctx.rerenderTab();
+      if (store.repoTab === 'changes' && store.repoDetail) {
+        renderChangesDiffPanel(document.getElementById('rTabBody'), store.repoDetail, ctx);
+      }
     }
   }
 }
@@ -75,7 +122,7 @@ function confirmDiscard(repoId, item, ctx) {
         showToast(`已还原 ${item.path}`);
       }
       closeModal();
-      await ctx.reloadRepo(true);
+      await ctx.reloadRepo(true, { touchedPaths: [item.path] });
     } catch (err) {
       showToast(err.message);
       btn.disabled = false;
@@ -109,7 +156,7 @@ function collectTreeDirKeys(section, items) {
   return out;
 }
 
-export function renderTabChanges(body, detail, ctx) {
+function renderChangesTopbar(body, detail, ctx) {
   const r = detail.repo;
   const ch = detail.changes || { conflicts: [], staged: [], unstaged: [], untracked: [] };
   const conflicts = ch.conflicts || [];
@@ -117,27 +164,96 @@ export function renderTabChanges(body, detail, ctx) {
   const unstaged = ch.unstaged || [];
   const untracked = ch.untracked || [];
   const total = conflicts.length + staged.length + unstaged.length + untracked.length;
+  const hasConflicts = conflicts.length > 0;
+  const commitBtnLabel = staged.length > 0 ? `提交暂存 (${staged.length})` : `提交改动 (${total})`;
 
-  if (!total) {
-    body.innerHTML = `
-      <div class="empty-box">
-        <div class="badge badge-success">工作区干净</div>
-        <div style="display:flex;gap:8px;margin-top:4px">
-          <button id="rEmptyIgnBtn" class="btn btn-xs">管理 .gitignore</button>
-          <button id="rEmptyAmendBtn" class="btn btn-xs">修订上次提交 (Amend)</button>
-        </div>
-      </div>
-    `;
-    body.querySelector('#rEmptyIgnBtn').onclick = () => openIgnoreManagerModal(r.id, ctx);
-    body.querySelector('#rEmptyAmendBtn').onclick = () => openCommitModal(detail, ctx);
-    return;
+  const bar = body.querySelector('#rChangesTopbar');
+  if (!bar) return;
+  bar.innerHTML = `
+    <button id="rOpenCommitBtn" class="btn btn-primary" ${hasConflicts ? 'disabled' : ''}>${escapeHtml(commitBtnLabel)}</button>
+    ${unstaged.length + untracked.length > 0 ? '<button id="rStageAllTopBtn" class="btn">全部暂存</button>' : ''}
+    ${staged.length > 0 ? '<button id="rUnstageAllTopBtn" class="btn">全部取消暂存</button>' : ''}
+    <button id="rManageIgnBtn" class="btn" style="margin-left:auto">.gitignore</button>
+  `;
+
+  bar.querySelector('#rOpenCommitBtn').onclick = () => openCommitModal(detail, ctx);
+  const stAllTop = bar.querySelector('#rStageAllTopBtn');
+  if (stAllTop) {
+    stAllTop.onclick = async () => {
+      try { await api.stageFiles(r.id, [], true); await ctx.reloadRepo(true, { forceDiff: true }); }
+      catch (err) { showToast(err.message); }
+    };
   }
+  const unstAllTop = bar.querySelector('#rUnstageAllTopBtn');
+  if (unstAllTop) {
+    unstAllTop.onclick = async () => {
+      try { await api.unstageFiles(r.id, [], true); await ctx.reloadRepo(true, { forceDiff: true }); }
+      catch (err) { showToast(err.message); }
+    };
+  }
+  bar.querySelector('#rManageIgnBtn').onclick = () => openIgnoreManagerModal(r.id, ctx);
+}
 
-  const sel = store.selectedDiff || firstChangeTarget(ch);
-  store.selectedDiff = sel;
+function renderChangesDiffPanel(body, detail, ctx) {
+  const panel = body?.querySelector('#rChgDiffPanel');
+  if (!panel) return;
+  const sel = store.selectedDiff;
   const diffMode = getDiffMode();
   const isConflictDiff = sel?.section === 'conflict';
-  const hasConflicts = conflicts.length > 0;
+
+  const sig = `${sel?.section || ''}|${sel?.path || ''}|${isConflictDiff ? 'conflict' : diffMode}|${diffCache ? (diffCache.truncated ? '1:' : '0:') + (diffCache.diff || '') : '__loading__'}`;
+  if (renderedDiffSig === sig && panel.childElementCount > 0) {
+    return;
+  }
+  const prevDiffScroll = panel.querySelector('.diff-scroll')?.scrollTop || 0;
+  const sameFile = renderedDiffSig.startsWith(`${sel?.section || ''}|${sel?.path || ''}|`);
+  renderedDiffSig = sig;
+
+  panel.innerHTML = `
+    <div class="subpanel-head">
+      <span class="mono truncate" title="${escapeHtml(sel?.path || '')}">${escapeHtml(sel?.path || '-')}</span>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+        ${isConflictDiff && typeof ctx.onConflictAction === 'function' ? `
+          <button class="btn btn-xs r-cf-ours">采用本地</button>
+          <button class="btn btn-xs r-cf-theirs">采用对方</button>
+          <button class="btn btn-xs btn-primary r-cf-mark">标记已解决</button>
+        ` : ''}
+        ${!isConflictDiff ? renderDiffModeToggleHtml(diffMode) : ''}
+      </div>
+    </div>
+    ${diffCache
+      ? renderRichDiffHtml(diffCache.diff, { mode: isConflictDiff ? 'unified' : diffMode, truncated: diffCache.truncated, isConflict: isConflictDiff })
+      : '<div class="code-view muted">加载中...</div>'}
+  `;
+
+  if (sameFile && prevDiffScroll > 0) {
+    const sc = panel.querySelector('.diff-scroll');
+    if (sc) sc.scrollTop = prevDiffScroll;
+  }
+
+  panel.querySelectorAll('[data-diff-mode]').forEach(btn => {
+    btn.onclick = () => {
+      setDiffMode(btn.getAttribute('data-diff-mode'));
+      renderChangesDiffPanel(body, detail, ctx);
+    };
+  });
+
+  if (isConflictDiff && typeof ctx.onConflictAction === 'function') {
+    panel.querySelector('.r-cf-ours').onclick = () => ctx.onConflictAction(sel.path, 'ours');
+    panel.querySelector('.r-cf-theirs').onclick = () => ctx.onConflictAction(sel.path, 'theirs');
+    panel.querySelector('.r-cf-mark').onclick = () => ctx.onConflictAction(sel.path, 'mark');
+  }
+}
+
+function renderChangesFileList(body, detail, ctx) {
+  const r = detail.repo;
+  const ch = detail.changes || { conflicts: [], staged: [], unstaged: [], untracked: [] };
+  const conflicts = ch.conflicts || [];
+  const staged = ch.staged || [];
+  const unstaged = ch.unstaged || [];
+  const untracked = ch.untracked || [];
+  const total = conflicts.length + staged.length + unstaged.length + untracked.length;
+  const sel = store.selectedDiff;
 
   const allDirKeys = [
     ...collectTreeDirKeys('conflict', conflicts),
@@ -147,89 +263,34 @@ export function renderTabChanges(body, detail, ctx) {
   ];
   const allDirsCollapsed = allDirKeys.length > 0 && allDirKeys.every(k => collapsedChangeDirs.has(k));
 
-  const commitBtnLabel = staged.length > 0 ? `提交暂存 (${staged.length})` : `提交改动 (${total})`;
+  const head = body.querySelector('#rChgLeftHead');
+  const list = body.querySelector('#rChgList');
+  if (!head || !list) return;
 
-  body.innerHTML = `
-    <div class="changes-topbar">
-      <button id="rOpenCommitBtn" class="btn btn-primary" ${hasConflicts ? 'disabled' : ''}>${escapeHtml(commitBtnLabel)}</button>
-      ${unstaged.length + untracked.length > 0 ? '<button id="rStageAllTopBtn" class="btn">全部暂存</button>' : ''}
-      ${staged.length > 0 ? '<button id="rUnstageAllTopBtn" class="btn">全部取消暂存</button>' : ''}
-      <button id="rManageIgnBtn" class="btn" style="margin-left:auto">.gitignore</button>
-    </div>
+  const prevScrollTop = list.scrollTop;
 
-    <div class="split-grid-wide">
-      <div class="subpanel changes-left-panel">
-        <div class="subpanel-head">
-          <span>改动 <span class="mono muted">${total}</span></span>
-          <div style="display:flex;align-items:center;gap:6px">
-            ${!store.changesFlat && allDirKeys.length ? `<button id="rChgFoldAllBtn" class="text-btn">${allDirsCollapsed ? '展开' : '折叠'}</button>` : ''}
-            <button id="rChgFlatBtn" class="text-btn">${store.changesFlat ? '树形' : '平铺'}</button>
-          </div>
-        </div>
-        <div id="rChgList" class="subpanel-list changes-list-scroll"></div>
-      </div>
-
-      <div class="subpanel">
-        <div class="subpanel-head">
-          <span class="mono truncate" title="${escapeHtml(sel?.path || '')}">${escapeHtml(sel?.path || '-')}</span>
-          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-            ${isConflictDiff && typeof ctx.onConflictAction === 'function' ? `
-              <button class="btn btn-xs r-cf-ours">采用本地</button>
-              <button class="btn btn-xs r-cf-theirs">采用对方</button>
-              <button class="btn btn-xs btn-primary r-cf-mark">标记已解决</button>
-            ` : ''}
-            ${!isConflictDiff ? renderDiffModeToggleHtml(diffMode) : ''}
-          </div>
-        </div>
-        ${diffCache
-          ? renderRichDiffHtml(diffCache.diff, { mode: isConflictDiff ? 'unified' : diffMode, truncated: diffCache.truncated, isConflict: isConflictDiff })
-          : '<div class="code-view muted">加载中...</div>'}
-      </div>
+  head.innerHTML = `
+    <span>改动 <span class="mono muted">${total}</span></span>
+    <div style="display:flex;align-items:center;gap:6px">
+      ${!store.changesFlat && allDirKeys.length ? `<button id="rChgFoldAllBtn" class="text-btn">${allDirsCollapsed ? '展开' : '折叠'}</button>` : ''}
+      <button id="rChgFlatBtn" class="text-btn">${store.changesFlat ? '树形' : '平铺'}</button>
     </div>
   `;
 
-  body.querySelector('#rOpenCommitBtn').onclick = () => openCommitModal(detail, ctx);
-  const stAllTop = body.querySelector('#rStageAllTopBtn');
-  if (stAllTop) {
-    stAllTop.onclick = async () => {
-      try { await api.stageFiles(r.id, [], true); await ctx.reloadRepo(true); }
-      catch (err) { showToast(err.message); }
-    };
-  }
-  const unstAllTop = body.querySelector('#rUnstageAllTopBtn');
-  if (unstAllTop) {
-    unstAllTop.onclick = async () => {
-      try { await api.unstageFiles(r.id, [], true); await ctx.reloadRepo(true); }
-      catch (err) { showToast(err.message); }
-    };
-  }
-  body.querySelector('#rManageIgnBtn').onclick = () => openIgnoreManagerModal(r.id, ctx);
-  body.querySelector('#rChgFlatBtn').onclick = () => {
+  head.querySelector('#rChgFlatBtn').onclick = () => {
     store.changesFlat = !store.changesFlat;
-    ctx.rerenderTab();
+    renderChangesFileList(body, detail, ctx);
   };
-  const foldAllBtn = body.querySelector('#rChgFoldAllBtn');
+  const foldAllBtn = head.querySelector('#rChgFoldAllBtn');
   if (foldAllBtn) {
     foldAllBtn.onclick = () => {
       if (allDirsCollapsed) collapsedChangeDirs.clear();
       else collapsedChangeDirs = new Set(allDirKeys);
-      ctx.rerenderTab();
+      renderChangesFileList(body, detail, ctx);
     };
   }
-  body.querySelectorAll('[data-diff-mode]').forEach(btn => {
-    btn.onclick = () => {
-      setDiffMode(btn.getAttribute('data-diff-mode'));
-      ctx.rerenderTab();
-    };
-  });
 
-  if (isConflictDiff && typeof ctx.onConflictAction === 'function') {
-    body.querySelector('.r-cf-ours').onclick = () => ctx.onConflictAction(sel.path, 'ours');
-    body.querySelector('.r-cf-theirs').onclick = () => ctx.onConflictAction(sel.path, 'theirs');
-    body.querySelector('.r-cf-mark').onclick = () => ctx.onConflictAction(sel.path, 'mark');
-  }
-
-  const list = body.querySelector('#rChgList');
+  list.innerHTML = '';
 
   const renderRowFactory = (section, badgeCls) => (item, label, depth) => {
     const active = sel && sel.section === section && sel.path === item.path;
@@ -267,10 +328,17 @@ export function renderTabChanges(body, detail, ctx) {
 
     row.onclick = async (e) => {
       if (e.target.closest('.row-act-btn')) return;
+      if (store.selectedDiff?.section === section && store.selectedDiff?.path === item.path && diffCache) {
+        return;
+      }
       store.selectedDiff = { section, path: item.path };
+      // 仅更新左侧选中态，不重建文件列表，保留滚动位置
+      list.querySelectorAll('.chg-row.active').forEach(el => el.classList.remove('active'));
+      row.classList.add('active');
       diffCache = null;
       diffTargetKey = '';
-      renderTabChanges(body, detail, ctx);
+      renderedDiffSig = '';
+      renderChangesDiffPanel(body, detail, ctx);
       await loadSelectedChangeDiff(r.id, ctx);
     };
 
@@ -279,11 +347,11 @@ export function renderTabChanges(body, detail, ctx) {
       if (b) b.onclick = async (e) => { e.stopPropagation(); await fn(); };
     };
     bind('.r-act-stage', async () => {
-      try { await api.stageFiles(r.id, [item.path], false); await ctx.reloadRepo(true); }
+      try { await api.stageFiles(r.id, [item.path], false); await ctx.reloadRepo(true, { touchedPaths: [item.path] }); }
       catch (err) { showToast(err.message); }
     });
     bind('.r-act-unstage', async () => {
-      try { await api.unstageFiles(r.id, [item.path], false); await ctx.reloadRepo(true); }
+      try { await api.unstageFiles(r.id, [item.path], false); await ctx.reloadRepo(true, { touchedPaths: [item.path] }); }
       catch (err) { showToast(err.message); }
     });
     bind('.r-act-discard', async () => confirmDiscard(r.id, { section, ...item }, ctx));
@@ -296,12 +364,12 @@ export function renderTabChanges(body, detail, ctx) {
 
   const renderSection = (section, title, items, badgeCls, headerBtn) => {
     if (!items.length) return;
-    const head = renderSectionHeader(title, items.length, badgeCls, headerBtn?.html);
+    const headEl = renderSectionHeader(title, items.length, badgeCls, headerBtn?.html);
     if (headerBtn?.selector) {
-      const btn = head.querySelector(headerBtn.selector);
+      const btn = headEl.querySelector(headerBtn.selector);
       if (btn) btn.onclick = headerBtn.onClick;
     }
-    list.appendChild(head);
+    list.appendChild(headEl);
 
     const makeRow = renderRowFactory(section, badgeCls);
     if (store.changesFlat) {
@@ -321,7 +389,7 @@ export function renderTabChanges(body, detail, ctx) {
             if (k.startsWith(section + ':')) collapsedChangeDirs.delete(k);
           }
           for (const p of secCollapsed) collapsedChangeDirs.add(`${section}:${p}`);
-          ctx.rerenderTab();
+          renderChangesFileList(body, detail, ctx);
         },
       });
     }
@@ -332,7 +400,7 @@ export function renderTabChanges(body, detail, ctx) {
     html: '<button class="text-btn r-unstage-all">全部取消</button>',
     selector: '.r-unstage-all',
     onClick: async () => {
-      try { await api.unstageFiles(r.id, [], true); await ctx.reloadRepo(true); }
+      try { await api.unstageFiles(r.id, [], true); await ctx.reloadRepo(true, { forceDiff: true }); }
       catch (err) { showToast(err.message); }
     },
   });
@@ -340,7 +408,7 @@ export function renderTabChanges(body, detail, ctx) {
     html: '<button class="text-btn r-stage-unstaged">全部暂存</button>',
     selector: '.r-stage-unstaged',
     onClick: async () => {
-      try { await api.stageFiles(r.id, unstaged.map(x => x.path), false); await ctx.reloadRepo(true); }
+      try { await api.stageFiles(r.id, unstaged.map(x => x.path), false); await ctx.reloadRepo(true, { forceDiff: true }); }
       catch (err) { showToast(err.message); }
     },
   });
@@ -348,8 +416,54 @@ export function renderTabChanges(body, detail, ctx) {
     html: '<button class="text-btn r-stage-untracked">全部暂存</button>',
     selector: '.r-stage-untracked',
     onClick: async () => {
-      try { await api.stageFiles(r.id, untracked.map(x => x.path), false); await ctx.reloadRepo(true); }
+      try { await api.stageFiles(r.id, untracked.map(x => x.path), false); await ctx.reloadRepo(true, { forceDiff: true }); }
       catch (err) { showToast(err.message); }
     },
   });
+
+  list.scrollTop = prevScrollTop;
+}
+
+export function renderTabChanges(body, detail, ctx) {
+  const r = detail.repo;
+  const ch = detail.changes || { conflicts: [], staged: [], unstaged: [], untracked: [] };
+  const total = (ch.conflicts?.length || 0) + (ch.staged?.length || 0) + (ch.unstaged?.length || 0) + (ch.untracked?.length || 0);
+
+  if (!total) {
+    body.dataset.tabView = 'changes-empty';
+    renderedDiffSig = '';
+    body.innerHTML = `
+      <div class="empty-box">
+        <div class="badge badge-success">工作区干净</div>
+        <div style="display:flex;gap:8px;margin-top:4px">
+          <button id="rEmptyIgnBtn" class="btn btn-xs">管理 .gitignore</button>
+          <button id="rEmptyAmendBtn" class="btn btn-xs">修订上次提交 (Amend)</button>
+        </div>
+      </div>
+    `;
+    body.querySelector('#rEmptyIgnBtn').onclick = () => openIgnoreManagerModal(r.id, ctx);
+    body.querySelector('#rEmptyAmendBtn').onclick = () => openCommitModal(detail, ctx);
+    return;
+  }
+
+  store.selectedDiff = findBestChangeTarget(ch, store.selectedDiff);
+
+  if (body.dataset.tabView !== 'changes' || !body.querySelector('#rChgList') || !body.querySelector('#rChgDiffPanel')) {
+    body.dataset.tabView = 'changes';
+    renderedDiffSig = '';
+    body.innerHTML = `
+      <div id="rChangesTopbar" class="changes-topbar"></div>
+      <div class="split-grid-wide">
+        <div class="subpanel changes-left-panel">
+          <div id="rChgLeftHead" class="subpanel-head"></div>
+          <div id="rChgList" class="subpanel-list changes-list-scroll"></div>
+        </div>
+        <div id="rChgDiffPanel" class="subpanel"></div>
+      </div>
+    `;
+  }
+
+  renderChangesTopbar(body, detail, ctx);
+  renderChangesFileList(body, detail, ctx);
+  renderChangesDiffPanel(body, detail, ctx);
 }

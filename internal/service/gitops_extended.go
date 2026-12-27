@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -54,6 +55,7 @@ type CommitRequest struct {
 	StageAll    bool
 	StagedOnly  bool
 	PushRemotes []string
+	Auth        *RemoteAuthOverride
 }
 
 // CommitResult 返回提交及可选推送输出。
@@ -89,8 +91,15 @@ func (s *Service) CommitFlexible(repoID string, req CommitRequest) (*CommitResul
 
 	res := &CommitResult{Output: out}
 	if len(req.PushRemotes) > 0 {
-		pushOut, perr := s.PushRepo(repoID, req.PushRemotes)
+		pushOut, perr := s.PushRepoWithAuth(repoID, req.PushRemotes, false, req.Auth)
 		if perr != nil {
+			var authErr *AuthRequiredError
+			if errors.As(perr, &authErr) {
+				authErr.Challenge.Operation = "commit_push"
+				authErr.Challenge.Committed = true
+				authErr.Challenge.CommitOutput = out
+				return res, authErr
+			}
 			return res, fmt.Errorf("提交已成功，但推送失败: %v", perr)
 		}
 		res.PushOutput = pushOut
@@ -294,8 +303,12 @@ func (s *Service) RenameRemote(repoID, oldName, newName string) error {
 	if err := gitinfo.RenameRemote(r.Path, s.gitExe(), oldName, newName); err != nil {
 		return err
 	}
-	// 同步迁移 RepoTokens[repoID#oldName] -> RepoTokens[repoID#newName]
+	// 同步迁移 RepoTokens[repoID#oldName] -> RepoTokens[repoID#newName] 以及 RemoteAuthModes
 	_ = s.MutateConfig(func(cfg *config.Config) error {
+		if m := cfg.GetRemoteAuthMode(r.ID, oldName); m != "" {
+			cfg.SetRemoteAuthMode(r.ID, newName, m)
+			cfg.SetRemoteAuthMode(r.ID, oldName, "")
+		}
 		if tok := cfg.GetRepoToken(r.ID, oldName); tok != "" {
 			if err := cfg.SetRepoToken(r.ID, newName, tok); err != nil {
 				return err
@@ -378,6 +391,11 @@ func (s *Service) DeleteTag(repoID, name string) error {
 
 // PushTag 将指定标签推送至指定远端（默认首个远端）。
 func (s *Service) PushTag(repoID, remoteName, tagName string) (string, error) {
+	return s.PushTagWithAuth(repoID, remoteName, tagName, nil)
+}
+
+// PushTagWithAuth 推送标签并支持临时凭据覆盖与结构化鉴权挑战。
+func (s *Service) PushTagWithAuth(repoID, remoteName, tagName string, override *RemoteAuthOverride) (string, error) {
 	r, ok := s.GetRepoClone(repoID)
 	if !ok {
 		return "", fmt.Errorf("未找到仓库: %s", repoID)
@@ -406,6 +424,16 @@ func (s *Service) PushTag(repoID, remoteName, tagName string) (string, error) {
 	} else {
 		target = remotes[0]
 	}
-	exe, auth := s.resolveAuthForRemote(r.ID, target)
-	return gitinfo.GitPushTagCaptured(r.Path, exe, target.Name, tagName, auth)
+	res, aerr := s.resolveAuthDetailed(r.ID, target, true, override)
+	if aerr != nil {
+		return "", aerr
+	}
+	out, perr := gitinfo.GitPushTagCaptured(r.Path, res.GitExe, target.Name, tagName, res.Auth)
+	if perr != nil {
+		return "", s.buildAuthRequiredErr("tag_push", r.ID, target, true, res, perr, nil, []string{target.Name})
+	}
+	if res.Applied {
+		s.persistVerifiedAuth(r.ID, target, res, override)
+	}
+	return out, nil
 }

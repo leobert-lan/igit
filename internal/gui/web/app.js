@@ -1,12 +1,14 @@
-import { api, connectEvents } from './api.js';
-import { store, currentScopeExpr, applyInitialURLParams } from './store.js';
+import { api, connectEvents, hasInFlightWrites, isOwnedStateSeq, onWritesIdle } from './api.js';
+import { store, currentScopeExpr, applyInitialURLParams, patchStoreRepo } from './store.js';
 import { escapeHtml, showToast, openModal, closeModal, wireModalBackdrop } from './components/ui.js';
-import { renderSidebar, openRulesModal, openManageTagsModal } from './views/sidebar.js';
-import { renderWorkspace } from './views/workspace.js';
-import { loadAndRenderRepo, renderRepoWorkbench } from './views/repo.js';
+import { renderSidebar, renderTagFunnel, updateSidebarNavActive, openRulesModal, openManageTagsModal } from './views/sidebar.js';
+import { renderWorkspace, syncSelectionUI } from './views/workspace.js';
+import { loadAndRenderRepo, unmountRepoWorkbench, updateActiveRepoGroup } from './views/repo.js';
 import { openSettingsModal } from './views/settings.js';
 
 let grepTimer = null;
+let sseDebounceTimer = null;
+let queuedStateEvents = [];
 
 function initTheme() {
   const saved = localStorage.getItem('igit_theme');
@@ -23,7 +25,20 @@ function toggleTheme() {
   localStorage.setItem('igit_theme', next);
 }
 
-async function reloadWorkspace() {
+function syncTopbarAndShell() {
+  const inRepo = !!store.activeRepoId;
+  document.getElementById('workspaceShell').classList.toggle('hidden', inRepo);
+  document.getElementById('repoWorkbench').classList.toggle('hidden', !inRepo);
+
+  const grepInput = document.getElementById('grepInput');
+  if (document.activeElement !== grepInput && grepInput.value !== store.grepQuery) {
+    grepInput.value = store.grepQuery;
+  }
+  document.getElementById('grepClearBtn').classList.toggle('hidden', !store.grepQuery);
+  document.getElementById('grepRegexBtn').classList.toggle('active', store.grepRegex);
+}
+
+async function fetchWorkspaceData() {
   const data = await api.workspace();
   store.repos = data.repos || [];
   store.groups = data.groups || [];
@@ -33,6 +48,7 @@ async function reloadWorkspace() {
   store.roots = data.roots || [];
   store.lastScan = data.last_scan || null;
   store.scanProgress = data.scan_progress || { running: false };
+  store.workspaceDirty = false;
   updateScanBanner();
 
   if (store.grepQuery.trim()) {
@@ -41,10 +57,20 @@ async function reloadWorkspace() {
     store.grepHitsById = null;
     store.grepError = '';
   }
+}
 
-  renderAll();
+async function reloadWorkspace(opts = {}) {
+  const { preserveScroll = true, refreshActiveRepo = false } = opts;
+  await fetchWorkspaceData();
+  syncTopbarAndShell();
+
   if (store.activeRepoId) {
-    await loadAndRenderRepo(store.activeRepoId, actions, true);
+    if (refreshActiveRepo) {
+      await loadAndRenderRepo(store.activeRepoId, actions, true, { preserveFocus: true });
+    }
+  } else {
+    renderSidebar(actions);
+    renderWorkspace(actions, { preserveScroll });
   }
 }
 
@@ -73,6 +99,24 @@ async function runGrepSearch() {
   }
 }
 
+function updateVaultButton(st) {
+  const btn = document.getElementById('vaultBtn');
+  if (!btn || !st) return;
+  if (!st.initialized) {
+    btn.textContent = '🔐 密钥';
+    btn.title = '密钥保险库未初始化';
+  } else if (!st.protected) {
+    btn.textContent = '⚡ 免密';
+    btn.title = '保险库免密模式';
+  } else if (st.unlocked) {
+    btn.textContent = '🔓 已解锁';
+    btn.title = '保险库已解锁';
+  } else {
+    btn.textContent = '🔒 已锁定';
+    btn.title = '保险库已锁定';
+  }
+}
+
 function updateScanBanner() {
   const p = store.scanProgress || {};
   const banner = document.getElementById('scanBanner');
@@ -90,7 +134,12 @@ function updateScanBanner() {
 
 async function handleMoveToGroup(repoIds, targetGroup) {
   const target = (targetGroup || '').trim();
-  const repos = repoIds.map(id => store.repos.find(r => r.id === id)).filter(Boolean);
+  const repos = repoIds.map(id => {
+    const fromStore = store.repos.find(r => r.id === id);
+    if (fromStore) return fromStore;
+    if (store.repoDetail?.repo?.id === id) return store.repoDetail.repo;
+    return null;
+  }).filter(Boolean);
   const effective = repos.filter(r => (r.group || '').toLowerCase() !== target.toLowerCase());
   if (!effective.length) {
     showToast(`已在 ${target || '未分组'}`);
@@ -134,8 +183,24 @@ async function executeGroupMove(repoIds, targetGroup) {
     if (!changes.length) return;
     store.undoStack.push(changes);
     store.selectedIds.clear();
-    await reloadWorkspace();
+
     const label = res.target_group || '未分组';
+    if (store.activeRepoId) {
+      // 单仓内修改分组时仅原地更新分组下拉与内存缓存，避免重载整个单仓工作台
+      for (const ch of changes) {
+        patchStoreRepo({ id: ch.repo_id, group: res.target_group });
+        if (ch.repo_id === store.activeRepoId) {
+          updateActiveRepoGroup(res.target_group);
+        }
+      }
+      if (res.target_group && !store.groups.some(g => g.toLowerCase() === res.target_group.toLowerCase())) {
+        store.groups = [...store.groups, res.target_group].sort();
+      }
+      store.workspaceDirty = true;
+    } else {
+      await reloadWorkspace({ preserveScroll: true });
+    }
+
     const msg = changes.length === 1
       ? `${changes[0].name} → ${label}`
       : `${changes.length} 个仓库 → ${label}`;
@@ -150,28 +215,35 @@ async function undoLastMove() {
   if (!changes || !changes.length) return;
   try {
     await api.undoGroupChanges(changes);
-    await reloadWorkspace();
+    if (store.activeRepoId) {
+      for (const ch of changes) {
+        patchStoreRepo({ id: ch.repo_id, group: ch.prev_group });
+        if (ch.repo_id === store.activeRepoId) {
+          updateActiveRepoGroup(ch.prev_group);
+        }
+      }
+      store.workspaceDirty = true;
+    } else {
+      await reloadWorkspace({ preserveScroll: true });
+    }
     showToast(`已撤销 ${changes.length} 项变更`);
   } catch (err) {
     showToast(err.message);
   }
 }
 
-function renderAll() {
-  const inRepo = !!store.activeRepoId;
-  document.getElementById('workspaceShell').classList.toggle('hidden', inRepo);
-  document.getElementById('repoWorkbench').classList.toggle('hidden', !inRepo);
+function renderWorkspaceFiltered(preserveScroll = false) {
+  syncTopbarAndShell();
+  if (store.activeRepoId) return;
+  renderTagFunnel(actions);
+  renderWorkspace(actions, { preserveScroll });
+}
 
-  const grepInput = document.getElementById('grepInput');
-  if (grepInput.value !== store.grepQuery) grepInput.value = store.grepQuery;
-  document.getElementById('grepClearBtn').classList.toggle('hidden', !store.grepQuery);
-  document.getElementById('grepRegexBtn').classList.toggle('active', store.grepRegex);
-
-  if (inRepo) {
-    renderRepoWorkbench(actions);
-  } else {
+function renderAll(preserveScroll = false) {
+  syncTopbarAndShell();
+  if (!store.activeRepoId) {
     renderSidebar(actions);
-    renderWorkspace(actions);
+    renderWorkspace(actions, { preserveScroll });
   }
 }
 
@@ -180,13 +252,73 @@ function closeMobileSidebar() {
   document.getElementById('sidebarBackdrop').classList.add('hidden');
 }
 
+function processExternalStateEvents(events) {
+  if (!events.length) return;
+  let needWorkspace = false;
+  const repoEvents = new Map();
+
+  for (const ev of events) {
+    if (!ev) {
+      needWorkspace = true;
+      continue;
+    }
+    if (ev.source === 'local' && isOwnedStateSeq(ev.seq)) {
+      continue;
+    }
+    if (ev.scope === 'repo' && ev.repo_id) {
+      repoEvents.set(ev.repo_id, ev);
+    } else {
+      needWorkspace = true;
+    }
+  }
+
+  if (!needWorkspace && repoEvents.size === 0) return;
+
+  if (store.activeRepoId) {
+    const activeEv = repoEvents.get(store.activeRepoId);
+    if (needWorkspace) {
+      store.workspaceDirty = true;
+      // 外部（如 CLI/另一标签页）改了全局状态：静默拉最新工作区数据，若当前仓受影响则原地轻量刷新
+      fetchWorkspaceData()
+        .then(() => loadAndRenderRepo(store.activeRepoId, actions, true, { preserveFocus: true }))
+        .catch(() => {});
+    } else if (activeEv) {
+      store.workspaceDirty = true;
+      loadAndRenderRepo(store.activeRepoId, actions, true, { preserveFocus: true, kind: activeEv.kind }).catch(() => {});
+    } else {
+      // 仅其他非当前仓库变更：静默标脏，绝不打扰用户正在操作的仓库
+      store.workspaceDirty = true;
+    }
+    return;
+  }
+
+  // 当前在工作区视图：仅局部重载并保留滚动位置
+  reloadWorkspace({ preserveScroll: true }).catch(() => {});
+}
+
+function scheduleSSEFlush() {
+  if (hasInFlightWrites()) return;
+  clearTimeout(sseDebounceTimer);
+  sseDebounceTimer = setTimeout(() => {
+    if (hasInFlightWrites()) return;
+    const batch = queuedStateEvents;
+    queuedStateEvents = [];
+    processExternalStateEvents(batch);
+  }, 160);
+}
+
 const actions = {
-  render: renderAll,
-  reload: reloadWorkspace,
+  render: () => renderAll(true),
+  renderFiltered: () => renderWorkspaceFiltered(false),
+  reload: () => reloadWorkspace({ preserveScroll: true }),
+  onVaultChanged: (st) => updateVaultButton(st),
   onNavChange: async () => {
     closeMobileSidebar();
+    syncTopbarAndShell();
+    updateSidebarNavActive();
     if (store.grepQuery.trim()) await runGrepSearch();
-    renderAll();
+    renderTagFunnel(actions);
+    renderWorkspace(actions, { preserveScroll: false });
   },
   onMoveToGroup: handleMoveToGroup,
   clearGrep: () => {
@@ -194,18 +326,61 @@ const actions = {
     store.grepHitsById = null;
     store.grepError = '';
     document.getElementById('grepInput').value = '';
-    renderAll();
+    renderWorkspaceFiltered(false);
   },
   enterRepo: async (repoId, queueIds) => {
+    if (!store.activeRepoId) {
+      const wsBody = document.getElementById('workspaceBody');
+      const sb = document.getElementById('sidebar');
+      store.savedWorkspaceScroll = {
+        bodyTop: wsBody ? wsBody.scrollTop : 0,
+        bodyLeft: wsBody ? wsBody.scrollLeft : 0,
+        sidebarTop: sb ? sb.scrollTop : 0,
+      };
+    }
     store.activeRepoId = repoId;
     if (queueIds && queueIds.length) store.repoQueueIds = queueIds;
-    renderAll();
+    syncTopbarAndShell();
     await loadAndRenderRepo(repoId, actions, false);
   },
   exitRepo: () => {
     store.activeRepoId = null;
     store.repoDetail = null;
-    renderAll();
+    unmountRepoWorkbench();
+    syncTopbarAndShell();
+
+    const restoreSavedScroll = () => {
+      const wsBody = document.getElementById('workspaceBody');
+      const sb = document.getElementById('sidebar');
+      if (wsBody) {
+        wsBody.scrollTop = store.savedWorkspaceScroll.bodyTop || 0;
+        wsBody.scrollLeft = store.savedWorkspaceScroll.bodyLeft || 0;
+      }
+      if (sb) {
+        sb.scrollTop = store.savedWorkspaceScroll.sidebarTop || 0;
+      }
+    };
+
+    if (store.workspaceDirty) {
+      store.workspaceDirty = false;
+      renderSidebar(actions);
+      renderWorkspace(actions, { preserveScroll: false });
+      restoreSavedScroll();
+      // 后台平滑对齐（若有外部变更），不打断返回瞬间
+      fetchWorkspaceData().then(() => {
+        if (!store.activeRepoId) {
+          renderSidebar(actions);
+          renderWorkspace(actions, { preserveScroll: true });
+        }
+      }).catch(() => {});
+    } else if (!store.workspaceRendered) {
+      renderSidebar(actions);
+      renderWorkspace(actions, { preserveScroll: false });
+      restoreSavedScroll();
+    } else {
+      // 未改动任何工作区状态：直接恢复展示，零 DOM 重建、零滚动跳动
+      restoreSavedScroll();
+    }
   },
   stepRepo: async (delta) => {
     const idx = store.repoQueueIds.indexOf(store.activeRepoId);
@@ -222,9 +397,18 @@ function bindUI() {
 
   document.getElementById('themeBtn').onclick = toggleTheme;
   document.getElementById('brandBtn').onclick = () => {
-    store.activeRepoId = null;
+    if (store.activeRepoId) {
+      store.activeRepoId = null;
+      store.repoDetail = null;
+      unmountRepoWorkbench();
+    }
     store.nav = { type: 'quick', id: 'all' };
-    actions.onNavChange();
+    if (!store.workspaceRendered || store.workspaceDirty) {
+      store.workspaceDirty = false;
+      renderAll(false);
+    } else {
+      actions.onNavChange();
+    }
   };
 
   document.getElementById('mobileMenuBtn').onclick = () => {
@@ -236,18 +420,28 @@ function bindUI() {
   const grepInput = document.getElementById('grepInput');
   grepInput.addEventListener('input', () => {
     store.grepQuery = grepInput.value;
-    if (store.activeRepoId) store.activeRepoId = null;
+    if (store.activeRepoId) {
+      store.activeRepoId = null;
+      store.repoDetail = null;
+      unmountRepoWorkbench();
+      syncTopbarAndShell();
+      if (!store.workspaceRendered) {
+        renderSidebar(actions);
+      }
+    }
+    document.getElementById('grepClearBtn').classList.toggle('hidden', !store.grepQuery);
     clearTimeout(grepTimer);
     grepTimer = setTimeout(async () => {
       await runGrepSearch();
-      renderAll();
+      renderWorkspaceFiltered(false);
     }, 120);
   });
   document.getElementById('grepClearBtn').onclick = actions.clearGrep;
   document.getElementById('grepRegexBtn').onclick = async () => {
     store.grepRegex = !store.grepRegex;
+    document.getElementById('grepRegexBtn').classList.toggle('active', store.grepRegex);
     if (store.grepQuery.trim()) await runGrepSearch();
-    renderAll();
+    renderWorkspaceFiltered(false);
   };
 
   document.getElementById('scanBtn').onclick = async () => {
@@ -258,6 +452,7 @@ function bindUI() {
       showToast(err.message);
     }
   };
+  document.getElementById('vaultBtn').onclick = () => openSettingsModal(actions, 'providers');
   document.getElementById('configBtn').onclick = () => openSettingsModal(actions, 'roots');
 
   // New group inline
@@ -274,7 +469,7 @@ function bindUI() {
       await api.createGroup(name);
       inp.value = '';
       document.getElementById('newGroupForm').classList.add('hidden');
-      await reloadWorkspace();
+      await reloadWorkspace({ preserveScroll: true });
       showToast(`已创建 ${name}`);
     } catch (err) {
       showToast(err.message);
@@ -285,25 +480,35 @@ function bindUI() {
 
   document.getElementById('rulesBtn').onclick = () => openRulesModal(actions);
   document.getElementById('manageTagsBtn').onclick = () => openManageTagsModal(actions);
-  document.getElementById('clearTagsBtn').onclick = () => { store.tagFilters = []; renderAll(); };
+  document.getElementById('clearTagsBtn').onclick = () => {
+    store.tagFilters = [];
+    renderWorkspaceFiltered(false);
+  };
 
   document.querySelectorAll('#statusFilters .seg-btn').forEach(b => {
     b.onclick = () => {
       const k = b.dataset.sf;
       if (store.statusFilters.has(k)) store.statusFilters.delete(k);
       else store.statusFilters.add(k);
-      renderAll();
+      renderWorkspaceFiltered(false);
     };
   });
   document.querySelectorAll('#viewSwitch .vs-btn').forEach(b => {
-    b.onclick = () => { store.viewMode = b.dataset.view; renderAll(); };
+    b.onclick = () => {
+      if (store.viewMode === b.dataset.view) return;
+      store.viewMode = b.dataset.view;
+      renderWorkspaceFiltered(false);
+    };
   });
 
   document.getElementById('batchMoveBtn').onclick = () => {
     const target = document.getElementById('batchGroupSelect').value;
     handleMoveToGroup(Array.from(store.selectedIds), target);
   };
-  document.getElementById('batchClearBtn').onclick = () => { store.selectedIds.clear(); renderAll(); };
+  document.getElementById('batchClearBtn').onclick = () => {
+    store.selectedIds.clear();
+    syncSelectionUI();
+  };
 
   document.addEventListener('keydown', (e) => {
     const tag = (document.activeElement?.tagName || '').toLowerCase();
@@ -343,14 +548,29 @@ async function boot() {
   applyInitialURLParams();
   bindUI();
 
+  onWritesIdle(() => {
+    if (queuedStateEvents.length) scheduleSSEFlush();
+  });
+
   connectEvents({
     connected: (p) => { if (p) { store.scanProgress = p; updateScanBanner(); } },
-    state_changed: () => { reloadWorkspace().catch(() => {}); },
+    state_changed: (ev) => {
+      if (ev?.source === 'local' && !hasInFlightWrites() && isOwnedStateSeq(ev.seq)) {
+        return;
+      }
+      queuedStateEvents.push(ev);
+      scheduleSSEFlush();
+    },
     scan_progress: (p) => { store.scanProgress = p; updateScanBanner(); },
     scan_done: (p) => {
       store.scanProgress = p;
       updateScanBanner();
-      reloadWorkspace().catch(() => {});
+      if (store.activeRepoId) {
+        store.workspaceDirty = true;
+        fetchWorkspaceData().catch(() => {});
+      } else {
+        reloadWorkspace({ preserveScroll: true }).catch(() => {});
+      }
       showToast(`扫描完成 · ${p.repos_found || 0} 仓库`);
     },
     scan_error: (p) => {
@@ -358,10 +578,21 @@ async function boot() {
       updateScanBanner();
       showToast(p?.error || '扫描失败');
     },
+    vault_changed: (st) => {
+      if (st) updateVaultButton(st);
+    },
   });
 
   try {
-    await reloadWorkspace();
+    await fetchWorkspaceData();
+    api.vaultStatus().then(updateVaultButton).catch(() => {});
+    syncTopbarAndShell();
+    if (store.activeRepoId) {
+      await loadAndRenderRepo(store.activeRepoId, actions, false);
+    } else {
+      renderSidebar(actions);
+      renderWorkspace(actions, { preserveScroll: false });
+    }
   } catch (err) {
     showToast(err.message);
   }
