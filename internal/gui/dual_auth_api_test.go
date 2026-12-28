@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/service"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func TestDualAuthAndSSHKeyEndpoints(t *testing.T) {
@@ -34,7 +34,7 @@ func TestDualAuthAndSSHKeyEndpoints(t *testing.T) {
 	}
 	runGitCmd(t, repoDir, "add", "-A")
 	runGitCmd(t, repoDir, "commit", "-m", "init")
-	runGitCmd(t, repoDir, "remote", "add", "origin", "git@github.com:leobert/igit.git")
+	runGitCmd(t, repoDir, "remote", "add", "origin", "git@github.com:alice/igit.git")
 
 	home := filepath.Join(tmp, "home")
 	cfgPath, stPath := config.Paths(home)
@@ -80,7 +80,7 @@ func TestDualAuthAndSSHKeyEndpoints(t *testing.T) {
 		"name":          "GitHub",
 		"type":          "github",
 		"base_url":      "https://github.com",
-		"username":      "leobert",
+		"username":      "alice",
 		"token":         "ghp_test_token",
 		"git_auth_mode": "auto",
 		"auto_verify":   false,
@@ -107,7 +107,7 @@ func TestDualAuthAndSSHKeyEndpoints(t *testing.T) {
 	}
 
 	rm := getOrigin()
-	if rm.Protocol != "ssh" || rm.EffectiveProtocol != "ssh" || rm.TokenSource != "provider" || !rm.CanSwitchToHTTPS || rm.AltHTTPSURL != "https://github.com/leobert/igit.git" {
+	if rm.Protocol != "ssh" || rm.EffectiveProtocol != "ssh" || rm.TokenSource != "provider" || !rm.CanSwitchToHTTPS || rm.AltHTTPSURL != "https://github.com/alice/igit.git" {
 		t.Fatalf("unexpected initial remote status: %+v", rm)
 	}
 
@@ -171,7 +171,7 @@ func TestDualAuthAndSSHKeyEndpoints(t *testing.T) {
 		t.Fatalf("switch-protocol failed: %d %s", rec.Code, rec.Body.String())
 	}
 	rm = getOrigin()
-	if !rm.IsHTTPS || rm.Protocol != "https" || rm.FetchURL != "https://github.com/leobert/igit.git" {
+	if !rm.IsHTTPS || rm.Protocol != "https" || rm.FetchURL != "https://github.com/alice/igit.git" {
 		t.Fatalf("expected remote switched to HTTPS, got %+v", rm)
 	}
 }

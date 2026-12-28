@@ -4,9 +4,9 @@ import (
 	"errors"
 	"net/http"
 
-	"grscan/internal/config"
-	"grscan/internal/provider"
-	"grscan/internal/service"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/provider"
+	"github.com/leobert-lan/igit/internal/service"
 )
 
 func (s *Server) registerShareRoutes(mux *http.ServeMux) {

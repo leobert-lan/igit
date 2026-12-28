@@ -1,6 +1,6 @@
 //go:build windows
 
-package security
+package vault
 
 import (
 	"golang.org/x/sys/windows/registry"

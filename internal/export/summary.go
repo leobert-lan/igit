@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/render"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // GenerateGlobalSummary 生成 01_global_summary.md：全局概览与健康统计

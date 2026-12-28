@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 const (

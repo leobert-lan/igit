@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/render"
-	"grscan/internal/state"
-	"grscan/internal/tree"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/tree"
 )
 
 // GenerateGlobalTree 生成 02_global_tree.md：全局物理目录树与路径清单

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/provider"
-	"grscan/internal/service"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/provider"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func doAuthedJSON(t *testing.T, handler http.Handler, tok, method, path string, body any) *httptest.ResponseRecorder {
@@ -77,7 +77,7 @@ func TestGUIVaultProvidersShareAndAssets(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leobert"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice"})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/orgs":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"username": "software"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/software/gui_share_repo":
@@ -89,7 +89,7 @@ func TestGUIVaultProvidersShareAndAssets(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":      "gui_share_repo",
 				"clone_url": bareDir,
-				"html_url":  "http://jetson.local:3000/software/gui_share_repo",
+				"html_url":  "http://gitea.example.local:3000/software/gui_share_repo",
 				"owner":     map[string]any{"username": "software"},
 			})
 		default:
@@ -147,7 +147,7 @@ func TestGUIVaultProvidersShareAndAssets(t *testing.T) {
 	// 3. 保存 Gitea 目标并验证
 	rec = doAuthedJSON(t, h, tok, http.MethodPost, "/api/providers/save", map[string]any{
 		"id":            "gitea",
-		"name":          "Jetson Gitea",
+		"name":          "Private Gitea",
 		"type":          "gitea",
 		"base_url":      giteaSrv.URL,
 		"default_owner": "software",
@@ -225,7 +225,7 @@ func TestGUIVaultProvidersShareAndAssets(t *testing.T) {
 	// 7. Gitea 账号密码签发 PAT API（含 2FA OTP 响应码校验）
 	mintSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/gitea/api/v1/users/leobert/tokens":
+		case r.Method == http.MethodPost && r.URL.Path == "/gitea/api/v1/users/alice/tokens":
 			if r.Header.Get("X-Gitea-OTP") == "" {
 				w.Header().Set("X-Gitea-OTP", "required")
 				w.WriteHeader(http.StatusUnauthorized)
@@ -235,7 +235,7 @@ func TestGUIVaultProvidersShareAndAssets(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "igit-gui", "sha1": "gui_minted_pat"})
 		case r.Method == http.MethodGet && r.URL.Path == "/gitea/api/v1/user":
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leobert"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice"})
 		case r.Method == http.MethodGet && r.URL.Path == "/gitea/api/v1/version":
 			_ = json.NewEncoder(w).Encode(map[string]any{"version": "1.22.6"})
 		default:
@@ -245,13 +245,13 @@ func TestGUIVaultProvidersShareAndAssets(t *testing.T) {
 	defer mintSrv.Close()
 
 	rec = doAuthedJSON(t, h, tok, http.MethodPost, "/api/providers/gitea/mint-token", map[string]any{
-		"id": "gitea-mint", "base_url": mintSrv.URL + "/gitea", "username": "leobert", "password": "pw",
+		"id": "gitea-mint", "base_url": mintSrv.URL + "/gitea", "username": "alice", "password": "pw",
 	})
 	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"gitea_otp_required"`) {
 		t.Fatalf("expected gitea_otp_required 401, got %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doAuthedJSON(t, h, tok, http.MethodPost, "/api/providers/gitea/mint-token", map[string]any{
-		"id": "gitea-mint", "base_url": mintSrv.URL + "/gitea", "username": "leobert", "password": "pw", "otp": "654321",
+		"id": "gitea-mint", "base_url": mintSrv.URL + "/gitea", "username": "alice", "password": "pw", "otp": "654321",
 	})
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "gui_minted_pat") {
 		t.Fatalf("mint-token failed or leaked raw token: %d %s", rec.Code, rec.Body.String())

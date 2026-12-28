@@ -3,7 +3,7 @@ package search
 import (
 	"testing"
 
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func sampleRepos() []*state.Repo {
@@ -13,10 +13,10 @@ func sampleRepos() []*state.Repo {
 			Path:        `D:\work\payment-gateway`,
 			Name:        "payment-gateway",
 			Branch:      "main",
-			PrimaryURL:  "https://leobert@gitlab.corp.com/fin/payment-gateway.git",
-			Remotes:     map[string]string{"origin": "https://leobert@gitlab.corp.com/fin/payment-gateway.git", "mirror": "https://github.com/leo/pay.git"},
+			PrimaryURL:  "https://alice@gitlab.corp.com/fin/payment-gateway.git",
+			Remotes:     map[string]string{"origin": "https://alice@gitlab.corp.com/fin/payment-gateway.git", "mirror": "https://github.com/alice/pay.git"},
 			Commit:      "a91f3c2000",
-			Author:      "leobert",
+			Author:      "alice",
 			Subject:     "feat: 支付回调幂等校验",
 			Dirty:       true,
 			Ahead:       2,
@@ -63,7 +63,7 @@ func sampleRepos() []*state.Repo {
 			Name:        "local-proto",
 			Branch:      "master",
 			Commit:      "77aa001",
-			Author:      "leobert",
+			Author:      "alice",
 			Subject:     "wip parser",
 			Dirty:       true,
 			HasUpstream: false,

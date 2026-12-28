@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"grscan/internal/gui"
+	"github.com/leobert-lan/igit/internal/gui"
 )
 
 func init() {

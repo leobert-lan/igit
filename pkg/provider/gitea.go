@@ -10,14 +10,12 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"grscan/internal/config"
 )
 
-// GiteaDriver 实现自托管 Gitea（含 Nginx 子路径反代、代理绕过、自签名证书、REQUIRE_SIGNIN_VIEW 与账号密码换 PAT）驱动。
+// GiteaDriver 实现自托管 Gitea（含 Nginx 子路径反代、代理绕过、自签名证书、REQUIRE_SIGNIN_VIEW、非标 SSH 端口与账号密码换 PAT）驱动。
 type GiteaDriver struct{}
 
-// GiteaServerPath 规范化解析自建 Gitea 服务地址（对齐 idea_gitea_plugin 反向代理兼容语义）。
+// GiteaServerPath 规范化解析自建 Gitea 服务地址。
 type GiteaServerPath struct {
 	Scheme           string // "http" | "https"
 	Host             string // 小写主机名
@@ -30,7 +28,7 @@ type GiteaServerPath struct {
 func ParseGiteaServerPath(rawURL string, allowInsecureSSL bool) (GiteaServerPath, error) {
 	cleaned := strings.TrimSpace(rawURL)
 	if cleaned == "" {
-		return GiteaServerPath{}, fmt.Errorf("Gitea 服务地址 (base_url) 不能为空（例: http://192.168.0.119/gitea）")
+		return GiteaServerPath{}, fmt.Errorf("Gitea 服务地址 (base_url) 不能为空（例: http://192.0.2.10/gitea）")
 	}
 	if !strings.HasPrefix(strings.ToLower(cleaned), "http://") && !strings.HasPrefix(strings.ToLower(cleaned), "https://") {
 		cleaned = "http://" + cleaned
@@ -75,17 +73,17 @@ func (s GiteaServerPath) hostWithPort() string {
 	return h
 }
 
-// OriginURL 返回不含子路径的源站地址（如 http://192.168.0.119 或 http://192.168.0.119:8080），供 git http.<origin>.proxy= 使用。
+// OriginURL 返回不含子路径的源站地址（如 http://192.0.2.10 或 http://192.0.2.10:8080），供 git http.<origin>.proxy= 使用。
 func (s GiteaServerPath) OriginURL() string {
 	return s.Scheme + "://" + s.hostWithPort()
 }
 
-// BaseURL 返回含反代子路径的完整根地址（如 http://192.168.0.119/gitea）。
+// BaseURL 返回含反代子路径的完整根地址（如 http://192.0.2.10/gitea）。
 func (s GiteaServerPath) BaseURL() string {
 	return s.OriginURL() + s.Suffix
 }
 
-// APIBaseURL 返回 Gitea v1 REST API 前缀（如 http://192.168.0.119/gitea/api/v1）。
+// APIBaseURL 返回 Gitea v1 REST API 前缀（如 http://192.0.2.10/gitea/api/v1）。
 func (s GiteaServerPath) APIBaseURL() string {
 	return s.BaseURL() + "/api/v1"
 }
@@ -136,12 +134,10 @@ func (s GiteaServerPath) MatchesHTTPURL(raw string) bool {
 	return true
 }
 
-// ResolveCloneURL 将 Gitea 服务端返回的 clone_url 对齐至用户配置的外部 Nginx 反代地址，
-// 解决容器 ROOT_URL（如 leobert-jetson.local）与外部访问地址（如 192.168.0.119/gitea）不一致的问题。
+// ResolveCloneURL 将 Gitea 服务端返回的 clone_url 对齐至用户配置的外部 Nginx 反代地址。
 func (s GiteaServerPath) ResolveCloneURL(serverCloneURL, owner, repoName string) string {
 	raw := strings.TrimSpace(serverCloneURL)
 	if raw != "" {
-		// 本地路径（测试裸仓等非 HTTP URL）原样保留
 		if !strings.HasPrefix(strings.ToLower(raw), "http://") && !strings.HasPrefix(strings.ToLower(raw), "https://") {
 			return raw
 		}
@@ -173,18 +169,35 @@ func (s GiteaServerPath) ResolveHTMLURL(serverHTMLURL, owner, repoName string) s
 
 // ResolveSSHURL 对齐 Gitea 的 SSH 克隆地址：保留自定义 SSH 端口（如 :2222），并将主机名对齐至用户配置的 host。
 func (s GiteaServerPath) ResolveSSHURL(serverSSHURL, owner, repoName string) string {
+	return s.ResolveSSHURLWithProfile(ProviderProfile{}, serverSSHURL, owner, repoName)
+}
+
+// ResolveSSHURLWithProfile 结合 ProviderProfile 的 ssh_host / ssh_port / ssh_user 对齐或离线拼装 Gitea SSH URL。
+func (s GiteaServerPath) ResolveSSHURLWithProfile(profile ProviderProfile, serverSSHURL, owner, repoName string) string {
+	targetHost := strings.TrimSpace(profile.SSHHost)
+	if targetHost == "" {
+		targetHost = s.Host
+	}
 	raw := strings.TrimSpace(serverSSHURL)
 	if strings.HasPrefix(strings.ToLower(raw), "ssh://") {
 		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
-			userPart := "git"
-			if u.User != nil && u.User.Username() != "" {
+			userPart := profile.ResolvedSSHUser()
+			if u.User != nil && u.User.Username() != "" && strings.TrimSpace(profile.SSHUser) == "" {
 				userPart = u.User.Username()
 			}
-			hostPart := s.Host
+			hostPart := targetHost
 			if strings.Contains(hostPart, ":") && !strings.HasPrefix(hostPart, "[") {
 				hostPart = "[" + hostPart + "]"
 			}
-			if port := u.Port(); port != "" && port != "22" {
+			port := u.Port()
+			if profile.SSHPort > 0 {
+				if profile.SSHPort == 22 {
+					port = ""
+				} else {
+					port = fmt.Sprintf("%d", profile.SSHPort)
+				}
+			}
+			if port != "" && port != "22" {
 				hostPart += ":" + port
 			}
 			p := u.Path
@@ -199,14 +212,17 @@ func (s GiteaServerPath) ResolveSSHURL(serverSSHURL, owner, repoName string) str
 		colon := strings.Index(raw[at+1:], ":")
 		if colon > 0 {
 			userPart := raw[:at]
+			if strings.TrimSpace(profile.SSHUser) != "" {
+				userPart = strings.TrimSpace(profile.SSHUser)
+			}
 			pathPart := raw[at+1+colon+1:]
-			return fmt.Sprintf("%s@%s:%s", userPart, s.Host, pathPart)
+			return formatSSHURL(userPart, targetHost, profile.SSHPort, pathPart)
 		}
 	}
 	o := strings.TrimSpace(owner)
 	n := sanitizeRepoSlug(repoName)
 	if o != "" && n != "" {
-		return fmt.Sprintf("git@%s:%s/%s.git", s.Host, o, n)
+		return formatSSHURL(profile.ResolvedSSHUser(), targetHost, profile.SSHPort, o+"/"+n+".git")
 	}
 	return raw
 }
@@ -229,7 +245,7 @@ type MintedGiteaToken struct {
 	Message       string `json:"message"`
 }
 
-func (d *GiteaDriver) Type() config.ProviderType { return config.ProviderGitea }
+func (d *GiteaDriver) Type() ProviderType { return ProviderGitea }
 
 func (d *GiteaDriver) TokenGuide(baseURL string) TokenGuide {
 	createURL := ""
@@ -240,15 +256,15 @@ func (d *GiteaDriver) TokenGuide(baseURL string) TokenGuide {
 		Title:      "Gitea 访问令牌 (Access Token / 账号密码换取)",
 		CreateURL:  createURL,
 		ScopesHint: "勾选 write:repository、write:organization（如需自动建私有组织）与 read:user",
-		Notes:      "支持 Nginx 反向代理子路径（如 http://192.168.0.119/gitea）、自定义端口与自签名 HTTPS；也可直接用账号密码一次性签发 PAT。",
+		Notes:      "支持 Nginx 反向代理子路径（如 http://192.0.2.10/gitea）、自定义端口与自签名 HTTPS；也可直接用账号密码一次性签发 PAT。",
 	}
 }
 
-func (d *GiteaDriver) serverPath(profile config.ProviderProfile) (GiteaServerPath, error) {
+func (d *GiteaDriver) serverPath(profile ProviderProfile) (GiteaServerPath, error) {
 	return ParseGiteaServerPath(profile.BaseURL, profile.AllowInsecureSSL)
 }
 
-func (d *GiteaDriver) httpOpts(profile config.ProviderProfile, timeout time.Duration) HTTPClientOptions {
+func (d *GiteaDriver) httpOpts(profile ProviderProfile, timeout time.Duration) HTTPClientOptions {
 	return HTTPClientOptions{
 		Timeout:          timeout,
 		BypassProxy:      profile.ShouldBypassProxy(),
@@ -297,7 +313,7 @@ func extractGiteaError(code int, body []byte, sp GiteaServerPath) string {
 	return fmt.Sprintf("HTTP %d", code)
 }
 
-func (d *GiteaDriver) Verify(ctx context.Context, profile config.ProviderProfile, token string) (*VerifyResult, error) {
+func (d *GiteaDriver) Verify(ctx context.Context, profile ProviderProfile, token string) (*VerifyResult, error) {
 	sp, err := d.serverPath(profile)
 	if err != nil {
 		return &VerifyResult{OK: false, Message: err.Error()}, err
@@ -333,7 +349,7 @@ func (d *GiteaDriver) Verify(ctx context.Context, profile config.ProviderProfile
 		login = u.Username
 	}
 
-	// 关键：Jetson 119 等开启 REQUIRE_SIGNIN_VIEW 的实例要求 /api/v1/version 也携带 Token
+	// 开启 REQUIRE_SIGNIN_VIEW 的实例要求 /api/v1/version 也携带 Token
 	version := ""
 	vOpts := d.httpOpts(profile, 4*time.Second)
 	if vCode, _, vBody, verr := doJSONWithOpts(ctx, http.MethodGet, sp.APIBaseURL()+"/version", hdrs, nil, vOpts); verr == nil && vCode == http.StatusOK {
@@ -360,7 +376,7 @@ func (d *GiteaDriver) Verify(ctx context.Context, profile config.ProviderProfile
 }
 
 // MintAccessToken 使用 Gitea 账号密码（及可选 2FA OTP）一次性调用 /api/v1/users/{user}/tokens 签发 PAT，密码不落盘。
-func (d *GiteaDriver) MintAccessToken(ctx context.Context, profile config.ProviderProfile, username, password, otp, tokenName string) (*MintedGiteaToken, error) {
+func (d *GiteaDriver) MintAccessToken(ctx context.Context, profile ProviderProfile, username, password, otp, tokenName string) (*MintedGiteaToken, error) {
 	sp, err := d.serverPath(profile)
 	if err != nil {
 		return nil, err
@@ -403,7 +419,6 @@ func (d *GiteaDriver) MintAccessToken(ctx context.Context, profile config.Provid
 	if err != nil {
 		return nil, fmt.Errorf("连接 Gitea 签发令牌失败 (%s): %w", sp.BaseURL(), err)
 	}
-	// 兼容旧版 Gitea (< 1.19) 不支持 scopes 字段的情况
 	if (code == http.StatusBadRequest || code == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(string(body)), "scope") {
 		code, respHdrs, body, err = callMint(false)
 		if err != nil {
@@ -451,7 +466,7 @@ func (d *GiteaDriver) MintAccessToken(ctx context.Context, profile config.Provid
 	}, nil
 }
 
-func (d *GiteaDriver) ListOwners(ctx context.Context, profile config.ProviderProfile, token string) ([]OwnerOption, error) {
+func (d *GiteaDriver) ListOwners(ctx context.Context, profile ProviderProfile, token string) ([]OwnerOption, error) {
 	var out []OwnerOption
 	seen := map[string]bool{}
 	add := func(name, kind, label string) {
@@ -511,7 +526,7 @@ func (d *GiteaDriver) ListOwners(ctx context.Context, profile config.ProviderPro
 	return out, nil
 }
 
-func (d *GiteaDriver) CheckRepo(ctx context.Context, profile config.ProviderProfile, token string, req CreateRepoRequest) (*RemoteRepoCheck, error) {
+func (d *GiteaDriver) CheckRepo(ctx context.Context, profile ProviderProfile, token string, req CreateRepoRequest) (*RemoteRepoCheck, error) {
 	sp, err := d.serverPath(profile)
 	if err != nil {
 		return nil, err
@@ -560,7 +575,7 @@ func (d *GiteaDriver) CheckRepo(ctx context.Context, profile config.ProviderProf
 		return &RemoteRepoCheck{
 			Exists:     true,
 			CloneURL:   sp.ResolveCloneURL(info.CloneURL, resOwner, resName),
-			SSHURL:     sp.ResolveSSHURL(info.SSHURL, resOwner, resName),
+			SSHURL:     sp.ResolveSSHURLWithProfile(profile, info.SSHURL, resOwner, resName),
 			WebURL:     sp.ResolveHTMLURL(info.HTMLURL, resOwner, resName),
 			RemotePath: resOwner + "/" + resName,
 			Message:    fmt.Sprintf("Gitea 仓库 %s/%s 已存在", resOwner, resName),
@@ -574,7 +589,7 @@ func (d *GiteaDriver) CheckRepo(ctx context.Context, profile config.ProviderProf
 	}
 }
 
-func (d *GiteaDriver) CreateRepo(ctx context.Context, profile config.ProviderProfile, token string, req CreateRepoRequest) (*CreatedRepo, error) {
+func (d *GiteaDriver) CreateRepo(ctx context.Context, profile ProviderProfile, token string, req CreateRepoRequest) (*CreatedRepo, error) {
 	sp, err := d.serverPath(profile)
 	if err != nil {
 		return nil, err
@@ -663,7 +678,7 @@ func (d *GiteaDriver) CreateRepo(ctx context.Context, profile config.ProviderPro
 			Name:         resName,
 			AuthUsername: currentUser,
 			CloneURL:     sp.ResolveCloneURL(resp.CloneURL, resOwner, resName),
-			SSHURL:       sp.ResolveSSHURL(resp.SSHURL, resOwner, resName),
+			SSHURL:       sp.ResolveSSHURLWithProfile(profile, resp.SSHURL, resOwner, resName),
 			WebURL:       sp.ResolveHTMLURL(resp.HTMLURL, resOwner, resName),
 			RemotePath:   resOwner + "/" + resName,
 		}, nil
@@ -677,11 +692,7 @@ func (d *GiteaDriver) CreateRepo(ctx context.Context, profile config.ProviderPro
 	return nil, fmt.Errorf("创建 Gitea 仓库失败 (HTTP %d): %s", code, extractGiteaError(code, body, sp))
 }
 
-func (d *GiteaDriver) BuildRemoteURL(profile config.ProviderProfile, req CreateRepoRequest) string {
-	sp, err := d.serverPath(profile)
-	if err != nil {
-		return ""
-	}
+func (d *GiteaDriver) BuildRemoteURL(profile ProviderProfile, req CreateRepoRequest) string {
 	owner := strings.TrimSpace(req.Owner)
 	if owner == "" {
 		owner = strings.TrimSpace(profile.DefaultOwner)
@@ -690,18 +701,49 @@ func (d *GiteaDriver) BuildRemoteURL(profile config.ProviderProfile, req CreateR
 		owner = strings.TrimSpace(profile.Username)
 	}
 	repoName := sanitizeRepoSlug(req.Name)
-	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
+	rp := repoName + ".git"
+	if owner != "" {
+		rp = owner + "/" + rp
+	}
+	u, _ := d.ResolveManifestURL(profile, rp, req.Protocol)
+	return u
+}
+
+// ResolveManifestURL 离线无歧义拼装 Gitea 干净克隆 URL：
+// - HTTPS 自动拼接 profile.BaseURL（含反代子路径如 /gitea）；
+// - SSH 自动剥离反代子路径，并按 ssh_host / ssh_port / ssh_user 生成（非 22 端口走 ssh://user@host:port/owner/repo.git）。
+func (d *GiteaDriver) ResolveManifestURL(profile ProviderProfile, remotePath, protocol string) (string, error) {
+	sp, err := d.serverPath(profile)
+	if err != nil {
+		return "", err
+	}
+	norm := NormalizeRemotePath(remotePath)
+	if norm == "" {
+		return "", fmt.Errorf("Gitea remotePath 不能为空")
+	}
+	// 防御性剥离误带入的 HTTP 反代子路径前缀
+	if sp.Suffix != "" {
+		sub := strings.Trim(sp.Suffix, "/")
+		if sub != "" && strings.HasPrefix(strings.ToLower(norm), strings.ToLower(sub)+"/") {
+			norm = norm[len(sub)+1:]
+		}
+	}
+	proto := strings.ToLower(strings.TrimSpace(protocol))
 	if proto == "" {
 		proto = profile.ResolvedProtocol()
 	}
 	if proto == "ssh" {
-		return sp.ResolveSSHURL("", owner, repoName)
+		targetHost := strings.TrimSpace(profile.SSHHost)
+		if targetHost == "" {
+			targetHost = sp.Host
+		}
+		return formatSSHURL(profile.ResolvedSSHUser(), targetHost, profile.SSHPort, norm), nil
 	}
-	return sp.ResolveCloneURL("", owner, repoName)
+	return sp.BaseURL() + "/" + norm, nil
 }
 
 // BuildPushGitConfigs 为自建/反代 Gitea 注入内网代理绕过与按实例自签名 TLS 跳过选项。
-func (d *GiteaDriver) BuildPushGitConfigs(profile config.ProviderProfile, _ string, _ *AndroidMetaHeaders) ([]string, map[string]string, []string) {
+func (d *GiteaDriver) BuildPushGitConfigs(profile ProviderProfile, _ string, _ *AndroidMeta) ([]string, map[string]string, []string) {
 	sp, err := d.serverPath(profile)
 	if err != nil {
 		return nil, nil, nil

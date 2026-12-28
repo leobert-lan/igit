@@ -3,7 +3,7 @@ package gui
 import (
 	"net/http"
 
-	"grscan/internal/service"
+	"github.com/leobert-lan/igit/internal/service"
 )
 
 func (s *Server) registerConfigRoutes(mux *http.ServeMux) {

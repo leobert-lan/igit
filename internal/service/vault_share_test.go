@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/provider"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/provider"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func initTestRepoWithCommit(t *testing.T, dir string) {
@@ -63,7 +63,7 @@ func newVaultTestService(t *testing.T, repos []*state.Repo) *Service {
 func TestVaultProviderAndProtectionToggle(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user" && r.Header.Get("Authorization") == "Bearer ghp_valid" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leobert"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice"})
 			return
 		}
 		w.WriteHeader(http.StatusUnauthorized)
@@ -98,7 +98,7 @@ func TestVaultProviderAndProtectionToggle(t *testing.T) {
 		Token:      "ghp_valid",
 		AutoVerify: true,
 	})
-	if err != nil || !sum.HasToken || !sum.TokenProtected || sum.Username != "leobert" || vr == nil || !vr.OK {
+	if err != nil || !sum.HasToken || !sum.TokenProtected || sum.Username != "alice" || vr == nil || !vr.OK {
 		t.Fatalf("SaveProvider unexpected: sum=%+v vr=%+v err=%v", sum, vr, err)
 	}
 
@@ -141,13 +141,13 @@ func TestShareEndToEndWithGuardrailAndSyncerMeta(t *testing.T) {
 		t.Fatalf("init bare failed: %s (%v)", string(out), err)
 	}
 
-	// 模拟 Jetson Gitea API（建仓返回的 clone_url 指向本地 bareGitea，便于真实推送验证）
+	// 模拟 Private Gitea API（建仓返回的 clone_url 指向本地 bareGitea，便于真实推送验证）
 	giteaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/version":
 			_ = json.NewEncoder(w).Encode(map[string]any{"version": "1.22.1"})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leobert"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice"})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/orgs":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"username": "software"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/software/demo_app":
@@ -159,7 +159,7 @@ func TestShareEndToEndWithGuardrailAndSyncerMeta(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":      "demo_app",
 				"clone_url": bareGitea,
-				"html_url":  "http://jetson.local:3000/software/demo_app",
+				"html_url":  "http://gitea.example.local:3000/software/demo_app",
 				"owner":     map[string]any{"username": "software"},
 			})
 		default:
@@ -182,7 +182,7 @@ func TestShareEndToEndWithGuardrailAndSyncerMeta(t *testing.T) {
 	}
 	if _, _, err := svc.SaveProvider(context.Background(), SaveProviderInput{
 		ID:           "gitea",
-		Name:         "Jetson Gitea",
+		Name:         "Private Gitea",
 		Type:         config.ProviderGitea,
 		BaseURL:      giteaSrv.URL,
 		DefaultOwner: "software",
@@ -200,7 +200,7 @@ func TestShareEndToEndWithGuardrailAndSyncerMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 分享到 Jetson Gitea 并附带写入 syncer-meta 孤儿分支
+	// 1. 分享到 Private Gitea 并附带写入 syncer-meta 孤儿分支
 	plan, err := svc.PrepareShare(context.Background(), repo.ID, "gitea")
 	if err != nil {
 		t.Fatalf("PrepareShare failed: %v", err)
@@ -238,7 +238,7 @@ func TestShareEndToEndWithGuardrailAndSyncerMeta(t *testing.T) {
 	}
 
 	// 2. 公网防误推验证：添加内网远端后再 PrepareShare 到 GitHub 应弹出 PublicZoneWarning，且未显式确认时 ExecuteShare 拦截
-	if err := gitinfo.AddRemote(repoDir, "", "corp", "http://192.168.1.50:3000/software/demo_app.git"); err != nil {
+	if err := gitinfo.AddRemote(repoDir, "", "corp", "http://gitea.internal:3000/software/demo_app.git"); err != nil {
 		t.Fatal(err)
 	}
 	ghPlan, err := svc.PrepareShare(context.Background(), repo.ID, "github")
@@ -251,7 +251,7 @@ func TestShareEndToEndWithGuardrailAndSyncerMeta(t *testing.T) {
 	if _, err := svc.ExecuteShare(context.Background(), ShareExecuteRequest{
 		RepoID:    repo.ID,
 		ProfileID: "github",
-		Owner:     "leobert",
+		Owner:     "alice",
 		RepoName:  "demo_app",
 		Private:   true,
 	}); err == nil || !strings.Contains(err.Error(), "公网") {
@@ -265,7 +265,7 @@ func TestAndroidRemoteAuthAndEndpointBatchUpdate(t *testing.T) {
 	}
 	repoDir := filepath.Join(t.TempDir(), "mobile_repo")
 	initTestRepoWithCommit(t, repoDir)
-	if err := gitinfo.AddRemote(repoDir, "", "android", "http://192.168.1.100:8080/software/mobile_repo.git"); err != nil {
+	if err := gitinfo.AddRemote(repoDir, "", "android", "http://192.0.2.20:8080/software/mobile_repo.git"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -284,7 +284,7 @@ func TestAndroidRemoteAuthAndEndpointBatchUpdate(t *testing.T) {
 	if _, _, err := svc.SaveProvider(context.Background(), SaveProviderInput{
 		ID:       "android",
 		Type:     config.ProviderAndroidGit,
-		BaseURL:  "http://192.168.1.100:8080",
+		BaseURL:  "http://192.0.2.20:8080",
 		Username: "admin",
 		Token:    "phone_pass",
 	}); err != nil {
@@ -293,9 +293,9 @@ func TestAndroidRemoteAuthAndEndpointBatchUpdate(t *testing.T) {
 
 	rd := gitinfo.RemoteDetail{
 		Name:     "android",
-		FetchURL: "http://192.168.1.100:8080/software/mobile_repo.git",
-		PushURL:  "http://192.168.1.100:8080/software/mobile_repo.git",
-		Host:     "192.168.1.100",
+		FetchURL: "http://192.0.2.20:8080/software/mobile_repo.git",
+		PushURL:  "http://192.0.2.20:8080/software/mobile_repo.git",
+		Host:     "192.0.2.20",
 		IsHTTPS:  true,
 	}
 
@@ -318,12 +318,12 @@ func TestAndroidRemoteAuthAndEndpointBatchUpdate(t *testing.T) {
 	}
 
 	// 手机 IP 变动后一键更新端点并同步刷新匹配仓库的 remote URL
-	updated, sum, err := svc.UpdateAndroidEndpoint("android", "http://172.20.10.1:8080", true)
-	if err != nil || updated != 1 || sum.BaseURL != "http://172.20.10.1:8080" {
+	updated, sum, err := svc.UpdateAndroidEndpoint("android", "http://198.51.100.20:8080", true)
+	if err != nil || updated != 1 || sum.BaseURL != "http://198.51.100.20:8080" {
 		t.Fatalf("UpdateAndroidEndpoint unexpected: updated=%d sum=%+v err=%v", updated, sum, err)
 	}
 	remotes, err := gitinfo.GetRemotesDetailed(repoDir, "")
-	if err != nil || len(remotes) != 1 || remotes[0].FetchURL != "http://172.20.10.1:8080/software/mobile_repo.git" {
+	if err != nil || len(remotes) != 1 || remotes[0].FetchURL != "http://198.51.100.20:8080/software/mobile_repo.git" {
 		t.Fatalf("expected remote URL rewritten to new phone IP, got %+v (%v)", remotes, err)
 	}
 }
@@ -332,7 +332,7 @@ func TestMintAndSaveGiteaTokenAndProxyBypassAuth(t *testing.T) {
 	mintCalled := 0
 	giteaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/gitea/api/v1/users/leobert/tokens":
+		case r.Method == http.MethodPost && r.URL.Path == "/gitea/api/v1/users/alice/tokens":
 			mintCalled++
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -345,7 +345,7 @@ func TestMintAndSaveGiteaTokenAndProxyBypassAuth(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leobert"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice"})
 		case r.Method == http.MethodGet && r.URL.Path == "/gitea/api/v1/version":
 			if r.Header.Get("Authorization") != "token minted_gitea_secret" {
 				w.WriteHeader(http.StatusForbidden)
@@ -367,7 +367,7 @@ func TestMintAndSaveGiteaTokenAndProxyBypassAuth(t *testing.T) {
 	// 保险库锁定时应先拦截，不向 Gitea 发起签发请求（避免产生孤儿 Token）
 	var vErr *VaultRequiredError
 	if _, _, err := svc.MintAndSaveGiteaToken(context.Background(), MintGiteaTokenInput{
-		ID: "gitea", BaseURL: giteaSrv.URL + "/gitea", Username: "leobert", Password: "raw_password",
+		ID: "gitea", BaseURL: giteaSrv.URL + "/gitea", Username: "alice", Password: "raw_password",
 	}); !errors.As(err, &vErr) || vErr.Code != "vault_locked" || mintCalled != 0 {
 		t.Fatalf("expected vault_locked before minting, err=%v mintCalled=%d", err, mintCalled)
 	}
@@ -377,9 +377,9 @@ func TestMintAndSaveGiteaTokenAndProxyBypassAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum, minted, err := svc.MintAndSaveGiteaToken(context.Background(), MintGiteaTokenInput{
-		ID: "gitea", Name: "Jetson Gitea", BaseURL: giteaSrv.URL + "/gitea", Username: "leobert", Password: "raw_password",
+		ID: "gitea", Name: "Private Gitea", BaseURL: giteaSrv.URL + "/gitea", Username: "alice", Password: "raw_password",
 	})
-	if err != nil || !sum.HasToken || sum.Username != "leobert" || minted.ServerVersion != "1.22.6" {
+	if err != nil || !sum.HasToken || sum.Username != "alice" || minted.ServerVersion != "1.22.6" {
 		t.Fatalf("MintAndSaveGiteaToken unexpected: sum=%+v minted=%+v err=%v", sum, minted, err)
 	}
 	rawCfg, err := os.ReadFile(svc.ConfigPath())
@@ -390,8 +390,8 @@ func TestMintAndSaveGiteaTokenAndProxyBypassAuth(t *testing.T) {
 	// 验证日常 ResolveAuthForRemote 命中 /gitea 子路径并注入代理绕过
 	rd := gitinfo.RemoteDetail{
 		Name:     "gitea",
-		FetchURL: giteaSrv.URL + "/gitea/leobert/demo.git",
-		PushURL:  giteaSrv.URL + "/gitea/leobert/demo.git",
+		FetchURL: giteaSrv.URL + "/gitea/alice/demo.git",
+		PushURL:  giteaSrv.URL + "/gitea/alice/demo.git",
 		Host:     "127.0.0.1",
 		IsHTTPS:  true,
 	}
@@ -399,7 +399,7 @@ func TestMintAndSaveGiteaTokenAndProxyBypassAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveAuthForRemote failed: %v", err)
 	}
-	if auth.User != "leobert" || auth.Token != "minted_gitea_secret" || auth.ExtraEnv["NO_PROXY"] != "127.0.0.1" {
+	if auth.User != "alice" || auth.Token != "minted_gitea_secret" || auth.ExtraEnv["NO_PROXY"] != "127.0.0.1" {
 		t.Fatalf("expected Gitea resolved auth + NO_PROXY, got %+v", auth)
 	}
 	if !strings.Contains(strings.Join(auth.ExtraGitConfigs, " "), "http."+giteaSrv.URL+".proxy=") {

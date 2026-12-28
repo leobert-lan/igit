@@ -10,14 +10,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/scan"
-	"grscan/internal/scope"
-	"grscan/internal/search"
-	"grscan/internal/security"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/scan"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/search"
+	"github.com/leobert-lan/igit/internal/security"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // Event 是广播给 SSE 客户端或其他监听者的实时事件。

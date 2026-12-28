@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/scope"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func TestREPLVaultProviderAndShareCommands(t *testing.T) {
@@ -56,16 +56,16 @@ func TestREPLVaultProviderAndShareCommands(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leobert"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/leobert/my_tool":
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/alice/my_tool":
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/user/repos":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":      "my_tool",
 				"clone_url": bareDir,
-				"html_url":  "http://jetson.local:3000/leobert/my_tool",
-				"owner":     map[string]any{"login": "leobert"},
+				"html_url":  "http://gitea.example.local:3000/alice/my_tool",
+				"owner":     map[string]any{"login": "alice"},
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -108,7 +108,7 @@ func TestREPLVaultProviderAndShareCommands(t *testing.T) {
 		t.Fatalf("expected protected & unlocked vault")
 	}
 
-	// 2. 添加 Jetson Gitea 目标并验证
+	// 2. 添加 Private Gitea 目标并验证
 	if code := dispatch(ctx, "provider", parseArgs([]string{
 		"add", "gitea", "--url=" + giteaSrv.URL, "--token=gitea_secret_pat", "--verify",
 	})); code != 0 {

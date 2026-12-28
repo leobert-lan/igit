@@ -15,19 +15,20 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/config"
-	"grscan/internal/export"
-	"grscan/internal/gitinfo"
-	"grscan/internal/gui"
-	"grscan/internal/pick"
-	"grscan/internal/render"
-	"grscan/internal/scan"
-	"grscan/internal/scope"
-	"grscan/internal/service"
-	"grscan/internal/state"
-	"grscan/internal/tig"
-	"grscan/internal/tree"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/export"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/gui"
+	"github.com/leobert-lan/igit/internal/pick"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/scan"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/tig"
+	"github.com/leobert-lan/igit/internal/tree"
+	"github.com/leobert-lan/igit/internal/util"
+	"github.com/leobert-lan/igit/pkg/gittransport"
 
 	"github.com/chzyer/readline"
 	"github.com/mattn/go-isatty"
@@ -58,15 +59,15 @@ func (ctx *appCtx) service() *service.Service {
 }
 
 func main() {
-	if exe, err := os.Executable(); err == nil {
-		gitinfo.RegisterSelfAskPass(exe)
+	if handled, code := gittransport.MaybeHandleAskPass(os.Args[1:]); handled {
+		os.Exit(code)
 	}
 	os.Exit(run(os.Args[1:]))
 }
 
 func run(raw []string) int {
-	if os.Getenv("IGIT_ASKPASS_MODE") != "" {
-		return handleAskPass(raw)
+	if handled, code := gittransport.MaybeHandleAskPass(raw); handled {
+		return code
 	}
 	if len(raw) > 0 {
 		first := strings.ToLower(raw[0])
@@ -92,7 +93,7 @@ func run(raw []string) int {
 	}
 
 	home := config.ResolveHome(homeFlag)
-	if err := os.MkdirAll(home, 0o755); err != nil {
+	if err := os.MkdirAll(home, 0o700); err != nil {
 		fmt.Fprintf(os.Stderr, "无法创建数据目录 %s: %v\n", home, err)
 		return 1
 	}
@@ -4297,21 +4298,26 @@ func cmdOpen(ctx *appCtx, a args) int {
 }
 
 func openInExplorer(path string) int {
+	cleanPath, err := gittransport.ValidateLocalDirPath(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "打开失败: %v\n", err)
+		return 1
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("explorer", path)
+		cmd = exec.Command("explorer", cleanPath)
 	case "darwin":
-		cmd = exec.Command("open", path)
+		cmd = exec.Command("open", cleanPath)
 	default:
-		cmd = exec.Command("xdg-open", path)
+		cmd = exec.Command("xdg-open", cleanPath)
 	}
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "打开失败: %v\n", err)
 		return 1
 	}
-	fmt.Println(path)
+	fmt.Println(cleanPath)
 	return 0
 }
 
@@ -5137,15 +5143,20 @@ func configInteractiveDiscover(ctx *appCtx) {
 }
 
 func configOpenInEditor(ctx *appCtx) {
-	fmt.Printf("正在打开配置文件: %s\n", ctx.cfgPath)
+	p := filepath.Clean(ctx.cfgPath)
+	if gittransport.HasControlChars(p) || gittransport.IsUNCPath(p) {
+		fmt.Fprintf(os.Stderr, "拒绝打开不安全的配置文件路径: %s\n", p)
+		return
+	}
+	fmt.Printf("正在打开配置文件: %s\n", p)
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "", ctx.cfgPath)
+		cmd = exec.Command("explorer", p)
 	case "darwin":
-		cmd = exec.Command("open", ctx.cfgPath)
+		cmd = exec.Command("open", p)
 	default:
-		cmd = exec.Command("xdg-open", ctx.cfgPath)
+		cmd = exec.Command("xdg-open", p)
 	}
 	if err := cmd.Start(); err != nil {
 		fmt.Printf("打开失败: %v\n", err)

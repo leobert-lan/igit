@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
 )
 
 func TestGitHubDriverFlow(t *testing.T) {
@@ -27,10 +27,10 @@ func TestGitHubDriverFlow(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/user":
 			w.Header().Set("X-OAuth-Scopes", "repo, read:org")
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leobert", "name": "Leobert"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice", "name": "Alice"})
 		case r.Method == http.MethodGet && r.URL.Path == "/user/orgs":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{"login": "my-org"}})
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/leobert/demo":
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/alice/demo":
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodPost && (r.URL.Path == "/user/repos" || r.URL.Path == "/orgs/my-org/repos"):
 			createdPath = r.URL.Path
@@ -53,14 +53,14 @@ func TestGitHubDriverFlow(t *testing.T) {
 	prof := config.ProviderProfile{Type: config.ProviderGitHub, BaseURL: srv.URL}
 
 	vr, err := drv.Verify(context.Background(), prof, "ghp_ok")
-	if err != nil || !vr.OK || vr.Username != "leobert" || len(vr.Scopes) != 2 {
+	if err != nil || !vr.OK || vr.Username != "alice" || len(vr.Scopes) != 2 {
 		t.Fatalf("Verify unexpected: %+v, %v", vr, err)
 	}
 	owners, err := drv.ListOwners(context.Background(), prof, "ghp_ok")
 	if err != nil || len(owners) < 2 {
 		t.Fatalf("ListOwners unexpected: %+v, %v", owners, err)
 	}
-	chk, err := drv.CheckRepo(context.Background(), prof, "ghp_ok", CreateRepoRequest{Owner: "leobert", Name: "demo"})
+	chk, err := drv.CheckRepo(context.Background(), prof, "ghp_ok", CreateRepoRequest{Owner: "alice", Name: "demo"})
 	if err != nil || chk.Exists {
 		t.Fatalf("CheckRepo unexpected: %+v, %v", chk, err)
 	}
@@ -84,8 +84,8 @@ func TestGiteeDriverFlow(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leo_cn", "name": "Leo"})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v5/repos/leo_cn/app":
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice_cn", "name": "Leo"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v5/repos/alice_cn/app":
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v5/user/repos":
 			createdPath = r.URL.Path
@@ -93,9 +93,9 @@ func TestGiteeDriverFlow(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"path":     "app",
 				"name":     "app",
-				"html_url": "https://gitee.com/leo_cn/app",
-				"ssh_url":  "git@gitee.com:leo_cn/app.git",
-				"owner":    map[string]any{"login": "leo_cn"},
+				"html_url": "https://gitee.com/alice_cn/app",
+				"ssh_url":  "git@gitee.com:alice_cn/app.git",
+				"owner":    map[string]any{"login": "alice_cn"},
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -106,13 +106,13 @@ func TestGiteeDriverFlow(t *testing.T) {
 	drv := &GiteeDriver{}
 	prof := config.ProviderProfile{Type: config.ProviderGitee, BaseURL: srv.URL}
 	vr, err := drv.Verify(context.Background(), prof, "gt_ok")
-	if err != nil || !vr.OK || vr.Username != "leo_cn" {
+	if err != nil || !vr.OK || vr.Username != "alice_cn" {
 		t.Fatalf("Verify unexpected: %+v, %v", vr, err)
 	}
 	created, err := drv.CreateRepo(context.Background(), prof, "gt_ok", CreateRepoRequest{
-		Owner: "leo_cn", Name: "app", Private: true,
+		Owner: "alice_cn", Name: "app", Private: true,
 	})
-	if err != nil || createdPath != "/api/v5/user/repos" || created.CloneURL != "https://gitee.com/leo_cn/app.git" {
+	if err != nil || createdPath != "/api/v5/user/repos" || created.CloneURL != "https://gitee.com/alice_cn/app.git" {
 		t.Fatalf("CreateRepo unexpected: path=%s created=%+v err=%v", createdPath, created, err)
 	}
 }
@@ -129,7 +129,7 @@ func TestGiteaDriverAutoCreatePrivateOrg(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "jetson_admin"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "gitea_admin"})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/orgs/firmware":
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/orgs":
@@ -149,7 +149,7 @@ func TestGiteaDriverAutoCreatePrivateOrg(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":      "mcu_ctrl",
-				"clone_url": "http://jetson.local:3000/firmware/mcu_ctrl.git",
+				"clone_url": "http://gitea.example.local:3000/firmware/mcu_ctrl.git",
 				"owner":     map[string]any{"username": "firmware"},
 			})
 		default:
@@ -230,7 +230,7 @@ func TestAndroidGitDriverProtocolAndHeaders(t *testing.T) {
 	if p := FormatAndroidRepoPath("", "igit", "software", nil); p != "software/igit.git" {
 		t.Fatalf("unexpected simple path: %s", p)
 	}
-	if p := FormatAndroidRepoPath("ryxl_rd/firmware/proj", "ctrl", "firmware", map[string]string{"ryxl": "lxyr"}); p != "firmware/lxyr_rd__firmware__proj__ctrl.git" {
+	if p := FormatAndroidRepoPath("acme_rd/firmware/proj", "ctrl", "firmware", map[string]string{"acme": "emca"}); p != "firmware/emca_rd__firmware__proj__ctrl.git" {
 		t.Fatalf("unexpected masked namespace path: %s", p)
 	}
 
@@ -346,7 +346,7 @@ func TestGiteaReverseProxySubpathRequireSigninAndMintToken(t *testing.T) {
 	var mintAttempts int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		// 模拟 Jetson 119 的 REQUIRE_SIGNIN_VIEW：/gitea/api/v1/version 未带 token 返回 403
+		// 模拟 私有实例 的 REQUIRE_SIGNIN_VIEW：/gitea/api/v1/version 未带 token 返回 403
 		case r.Method == http.MethodGet && r.URL.Path == "/gitea/api/v1/version":
 			if r.Header.Get("Authorization") != "token minted_pat_123" {
 				w.WriteHeader(http.StatusForbidden)
@@ -360,11 +360,11 @@ func TestGiteaReverseProxySubpathRequireSigninAndMintToken(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"login": "leobert", "full_name": "Leobert"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "alice", "full_name": "Alice"})
 
 		// 模拟账号密码签发 PAT（含 2FA 检测与老版本无 scopes 回退）
-		case r.Method == http.MethodPost && r.URL.Path == "/gitea/api/v1/users/leobert/tokens":
-			wantBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte("leobert:my_pwd"))
+		case r.Method == http.MethodPost && r.URL.Path == "/gitea/api/v1/users/alice/tokens":
+			wantBasic := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:my_pwd"))
 			if r.Header.Get("Authorization") != wantBasic {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -390,15 +390,15 @@ func TestGiteaReverseProxySubpathRequireSigninAndMintToken(t *testing.T) {
 				"token_last_eight": "_pat_123",
 			})
 
-		// 模拟建仓返回容器内部 ROOT_URL (leobert-jetson.local) 与自定义 SSH 端口 2222
+		// 模拟建仓返回容器内部 ROOT_URL (internal-gitea.local) 与自定义 SSH 端口 2222
 		case r.Method == http.MethodPost && r.URL.Path == "/gitea/api/v1/user/repos":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name":      "nginx_demo",
-				"clone_url": "http://leobert-jetson.local/gitea/leobert/nginx_demo.git",
-				"html_url":  "http://leobert-jetson.local/gitea/leobert/nginx_demo",
-				"ssh_url":   "ssh://git@leobert-jetson.local:2222/leobert/nginx_demo.git",
-				"owner":     map[string]any{"login": "leobert"},
+				"clone_url": "http://internal-gitea.local/gitea/alice/nginx_demo.git",
+				"html_url":  "http://internal-gitea.local/gitea/alice/nginx_demo",
+				"ssh_url":   "ssh://git@internal-gitea.local:2222/alice/nginx_demo.git",
+				"owner":     map[string]any{"login": "alice"},
 			})
 
 		default:
@@ -416,31 +416,31 @@ func TestGiteaReverseProxySubpathRequireSigninAndMintToken(t *testing.T) {
 	})
 
 	// 1. 2FA OTP 拦截识别
-	if _, err := drv.MintAccessToken(context.Background(), prof, "leobert", "my_pwd", "", "igit-test"); err == nil {
+	if _, err := drv.MintAccessToken(context.Background(), prof, "alice", "my_pwd", "", "igit-test"); err == nil {
 		t.Fatalf("expected OTP required error")
 	} else if _, ok := err.(*GiteaOTPRequiredError); !ok {
 		t.Fatalf("expected *GiteaOTPRequiredError, got %T: %v", err, err)
 	}
 
 	// 2. 带 OTP 签发 PAT（含老版本 scopes 自动回退）+ REQUIRE_SIGNIN_VIEW 下拿回版本号
-	minted, err := drv.MintAccessToken(context.Background(), prof, "leobert", "my_pwd", "123456", "igit-test")
-	if err != nil || minted.Token != "minted_pat_123" || minted.Username != "leobert" || minted.ServerVersion != "1.22.6" {
+	minted, err := drv.MintAccessToken(context.Background(), prof, "alice", "my_pwd", "123456", "igit-test")
+	if err != nil || minted.Token != "minted_pat_123" || minted.Username != "alice" || minted.ServerVersion != "1.22.6" {
 		t.Fatalf("MintAccessToken unexpected: %+v, %v", minted, err)
 	}
 
-	// 3. 建仓后自动将 leobert-jetson.local 重写对齐到用户配置的反代地址，同时保留 SSH :2222 端口并对齐 host
+	// 3. 建仓后自动将 internal-gitea.local 重写对齐到用户配置的反代地址，同时保留 SSH :2222 端口并对齐 host
 	created, err := drv.CreateRepo(context.Background(), prof, minted.Token, CreateRepoRequest{
-		Owner: "leobert", Name: "nginx_demo", Private: true,
+		Owner: "alice", Name: "nginx_demo", Private: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateRepo failed: %v", err)
 	}
-	wantClone := srv.URL + "/gitea/leobert/nginx_demo.git"
-	wantWeb := srv.URL + "/gitea/leobert/nginx_demo"
-	if created.CloneURL != wantClone || created.WebURL != wantWeb || created.AuthUsername != "leobert" {
+	wantClone := srv.URL + "/gitea/alice/nginx_demo.git"
+	wantWeb := srv.URL + "/gitea/alice/nginx_demo"
+	if created.CloneURL != wantClone || created.WebURL != wantWeb || created.AuthUsername != "alice" {
 		t.Fatalf("reverse-proxy URL alignment mismatch: clone=%s (want %s) web=%s authUser=%s", created.CloneURL, wantClone, created.WebURL, created.AuthUsername)
 	}
-	if created.SSHURL != "ssh://git@127.0.0.1:2222/leobert/nginx_demo.git" {
+	if created.SSHURL != "ssh://git@127.0.0.1:2222/alice/nginx_demo.git" {
 		t.Fatalf("expected SSH URL aligned host with :2222 preserved, got %s", created.SSHURL)
 	}
 

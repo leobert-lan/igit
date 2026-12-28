@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/pick"
-	"grscan/internal/scope"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/pick"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // targetRepoForOps 获取当前命令要作用的具体仓库。
@@ -304,7 +304,7 @@ func cmdRemote(ctx *appCtx, a args) int {
 				return 0
 			}
 			remoteName = selRemote
-			tokenVal = readPrompt(ctx, fmt.Sprintf("请输入远端 [%s] 的访问 Token (AES-256-GCM 加密存储): ", remoteName))
+			tokenVal, _ = readSecretLine(ctx, fmt.Sprintf("请输入远端 [%s] 的访问 Token (AES-256-GCM 加密存储): ", remoteName))
 		}
 
 		if tokenVal == "" {
@@ -335,7 +335,7 @@ func cmdRemote(ctx *appCtx, a args) int {
 				host = readPrompt(ctx, "请输入平台域名 (如 github.com 或 gitlab.mycorp.com): ")
 			}
 			if host != "" && tokenVal == "" {
-				tokenVal = readPrompt(ctx, fmt.Sprintf("请输入域名 [%s] 的全局默认访问 Token: ", host))
+				tokenVal, _ = readSecretLine(ctx, fmt.Sprintf("请输入域名 [%s] 的全局默认访问 Token: ", host))
 			}
 		}
 

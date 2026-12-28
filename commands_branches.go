@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"strings"
 
-	"grscan/internal/gitinfo"
-	"grscan/internal/pick"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/pick"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 type branchChoice struct {

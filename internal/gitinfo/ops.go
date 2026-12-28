@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/util"
+	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
 // RemoteDetail 单个远端配置详情。
@@ -29,71 +29,13 @@ type RemoteDetail struct {
 
 // ParseRemoteURL 从远端 URL 中解析出用户名、主机名以及是否为 HTTP(S)。
 func ParseRemoteURL(raw string) (user, host string, isHTTPS bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", "", false
-	}
-	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
-		u, err := url.Parse(raw)
-		if err == nil {
-			isHTTPS = true
-			host = u.Host
-			if u.User != nil {
-				user = u.User.Username()
-				// u.Host 可能包含端口，提取真正的 host
-				if h := u.Hostname(); h != "" {
-					host = h
-				}
-			} else if idx := strings.Index(host, "@"); idx >= 0 {
-				user = host[:idx]
-				host = host[idx+1:]
-			}
-			return user, host, isHTTPS
-		}
-	}
-	// 支持 ssh://[user@]host[:port]/owner/repo.git
-	if strings.HasPrefix(raw, "ssh://") {
-		if u, err := url.Parse(raw); err == nil {
-			if u.User != nil {
-				user = u.User.Username()
-			}
-			host = u.Hostname()
-			return user, host, false
-		}
-	}
-	// 支持 SCP 类似语法：git@github.com:user/repo.git
-	if strings.Contains(raw, "@") && strings.Contains(raw, ":") && !strings.Contains(raw, "://") {
-		parts := strings.SplitN(raw, "@", 2)
-		user = parts[0]
-		hostPart := parts[1]
-		if colon := strings.Index(hostPart, ":"); colon >= 0 {
-			host = hostPart[:colon]
-		} else {
-			host = hostPart
-		}
-		return user, host, false
-	}
-	return "", "", false
+	return gittransport.ParseRemoteURL(raw)
 }
 
 // BuildRemoteURLWithUser 为 HTTPS URL 注入或替换用户名。
 // 如果 newUser 为空，则移除 URL 中的用户名。
 func BuildRemoteURLWithUser(rawURL, newUser string) (string, error) {
-	rawURL = strings.TrimSpace(rawURL)
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		return "", fmt.Errorf("只支持为 HTTP/HTTPS 协议远端注入用户名: %s", rawURL)
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "", err
-	}
-	newUser = strings.TrimSpace(newUser)
-	if newUser == "" {
-		u.User = nil
-	} else {
-		u.User = url.User(newUser)
-	}
-	return u.String(), nil
+	return gittransport.BuildRemoteURLWithUser(rawURL, newUser)
 }
 
 // GetRemotesDetailed 读取仓库所有远端详细信息。
@@ -495,77 +437,11 @@ func GetUpstreamInfo(dir, gitExe string) (UpstreamInfo, error) {
 }
 
 
-// GitAuthContext 传递给 Git 命令执行器的鉴权与环境上下文
-type GitAuthContext struct {
-	User            string
-	Token           string
-	SSHPassphrase   string
-	RemoteURL       string   // 可选：目标远端 URL，用于支持临时覆盖内嵌 HTTPS 用户名或协议改写
-	RewriteToURL    string   // 可选：临时协议改写目标 URL（通过 git -c url.<to>.insteadOf=<from> 生效，不改 .git/config）
-	ProbeAskPass    bool     // 可选：无 SSH 口令时挂载探测模式 SSH_ASKPASS，避免非交互阻塞并捕获真实提示
-	AskPassExe      string   // 可选：覆盖 askpass 程序路径（主要供单测使用，默认 os.Executable()）
-	ExtraGitConfigs []string          // 可选：额外追加的 git -c 参数（如 AndroidGit 预先 Basic Auth、Gitea 代理绕过等）
-	ExtraEnv        map[string]string // 可选：额外环境变量（如 NO_PROXY/no_proxy，自动与现有值合并）
-	Redactions      []string          // 可选：需要在错误输出中额外脱敏的敏感片段（如 base64 Basic Auth 串）
-}
+// GitAuthContext 与 pkg/gittransport.AuthContext 为同一类型别名，确保与外部共享包零转换互通。
+type GitAuthContext = gittransport.AuthContext
 
-func (a GitAuthContext) allSecrets() []string {
-	out := make([]string, 0, 2+len(a.Redactions))
-	if a.Token != "" {
-		out = append(out, a.Token)
-	}
-	if a.SSHPassphrase != "" {
-		out = append(out, a.SSHPassphrase)
-	}
-	for _, r := range a.Redactions {
-		if r != "" {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func injectGitAuth(cmd *exec.Cmd, auth GitAuthContext) {
-	if auth.Token == "" && auth.SSHPassphrase == "" {
-		if len(auth.ExtraEnv) > 0 {
-			cmd.Env = mergeEnv(os.Environ(), expandExtraEnv(os.Environ(), auth.ExtraEnv))
-		}
-		return
-	}
-	exe := resolveAskPassExe(auth)
-	if exe == "" {
-		if len(auth.ExtraEnv) > 0 {
-			cmd.Env = mergeEnv(os.Environ(), expandExtraEnv(os.Environ(), auth.ExtraEnv))
-		}
-		return
-	}
-	ov := map[string]string{
-		"IGIT_ASKPASS_MODE":   "reply",
-		"GIT_TERMINAL_PROMPT": "0",
-		"GCM_INTERACTIVE":     "never",
-	}
-	for k, v := range expandExtraEnv(os.Environ(), auth.ExtraEnv) {
-		ov[k] = v
-	}
-	var unset []string
-	if auth.Token != "" {
-		ov["GIT_ASKPASS"] = exe
-		ov["IGIT_AUTH_USER"] = auth.User
-		ov["IGIT_AUTH_TOKEN"] = auth.Token
-	} else {
-		unset = append(unset, "GIT_ASKPASS", "IGIT_AUTH_USER", "IGIT_AUTH_TOKEN")
-	}
-	if auth.SSHPassphrase != "" {
-		ov["SSH_ASKPASS"] = exe
-		ov["SSH_ASKPASS_REQUIRE"] = "force"
-		ov["IGIT_SSH_PASSPHRASE"] = auth.SSHPassphrase
-		if os.Getenv("DISPLAY") == "" {
-			ov["DISPLAY"] = ":0"
-		}
-	} else {
-		unset = append(unset, "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "IGIT_SSH_PASSPHRASE")
-	}
-	cmd.Env = mergeEnv(os.Environ(), ov, unset...)
+func injectGitAuth(cmd *exec.Cmd, auth GitAuthContext) func() {
+	return gittransport.InjectInteractiveEnv(cmd, auth)
 }
 
 // CheckFastForwardStatus 检查本地当前分支与指定远端分支的拓扑相对关系。
@@ -613,7 +489,9 @@ func GitFetchWithAuth(dir, gitExe, remote string, auth GitAuthContext) (string, 
 		cmdArgs = append(cmdArgs, remote)
 	}
 	cmd := exec.CommandContext(ctx, exe, cmdArgs...)
-	injectGitAuth(cmd, auth)
+	if clean := injectGitAuth(cmd, auth); clean != nil {
+		defer clean()
+	}
 	out, err := cmd.CombinedOutput()
 	msg := strings.TrimSpace(string(out))
 	if err != nil {
@@ -639,7 +517,9 @@ func GitFetchInteractiveWithAuth(dir, gitExe, remote string, auth GitAuthContext
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	injectGitAuth(cmd, auth)
+	if clean := injectGitAuth(cmd, auth); clean != nil {
+		defer clean()
+	}
 	return cmd.Run()
 }
 
@@ -660,7 +540,9 @@ func GitPullFFOnlyWithAuth(dir, gitExe, remote, branch string, auth GitAuthConte
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	injectGitAuth(cmd, auth)
+	if clean := injectGitAuth(cmd, auth); clean != nil {
+		defer clean()
+	}
 	return cmd.Run()
 }
 
@@ -682,7 +564,9 @@ func GitPushWithAuth(dir, gitExe, remote, branch string, extraArgs []string, aut
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	injectGitAuth(cmd, auth)
+	if clean := injectGitAuth(cmd, auth); clean != nil {
+		defer clean()
+	}
 	return cmd.Run()
 }
 

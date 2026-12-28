@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/scope"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func TestParseGrepArgsPreservesNegationAndFlags(t *testing.T) {

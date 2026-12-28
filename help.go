@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // ----------------------------------------------------------------
@@ -428,7 +428,7 @@ var commandHelps = map[string]string{
   share                     交互式选择目标并执行建仓、绑远端与安全推送
   share [on] github         分享到 GitHub (默认私有，自动防私密仓误推公网)
   share [on] gitee          分享到 Gitee (默认私有，自动防私密仓误推公网)
-  share [on] gitea          分享到自托管 Gitea (如 Jetson，支持自动创建私有组织)
+  share [on] gitea          分享到自托管 Gitea (支持反代子路径与自动创建私有组织)
   share [on] android        分享到手机 AndroidGit 摆渡机 (注入 X-Git-* 元数据与 syncer-meta 孤儿分支)
 
 常用非交互选项:

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func TestSSHRemoteAndPATIsolationAndModeSwitch(t *testing.T) {
@@ -25,7 +25,7 @@ func TestSSHRemoteAndPATIsolationAndModeSwitch(t *testing.T) {
 	tmp := t.TempDir()
 	repoDir := filepath.Join(tmp, "demo_gh")
 	initTestRepoWithCommit(t, repoDir)
-	if out, err := exec.Command("git", "-C", repoDir, "remote", "add", "origin", "git@github.com:leobert/igit.git").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", repoDir, "remote", "add", "origin", "git@github.com:alice/igit.git").CombinedOutput(); err != nil {
 		t.Fatalf("remote add failed: %s (%v)", string(out), err)
 	}
 
@@ -41,7 +41,7 @@ func TestSSHRemoteAndPATIsolationAndModeSwitch(t *testing.T) {
 		Name:     "GitHub",
 		Type:     config.ProviderGitHub,
 		BaseURL:  "https://github.com",
-		Username: "leobert",
+		Username: "alice",
 		Token:    "ghp_super_secret",
 	}); err != nil {
 		t.Fatal(err)
@@ -51,8 +51,8 @@ func TestSSHRemoteAndPATIsolationAndModeSwitch(t *testing.T) {
 
 	rd := gitinfo.RemoteDetail{
 		Name:     "origin",
-		FetchURL: "git@github.com:leobert/igit.git",
-		PushURL:  "git@github.com:leobert/igit.git",
+		FetchURL: "git@github.com:alice/igit.git",
+		PushURL:  "git@github.com:alice/igit.git",
 		User:     "git",
 		Host:     "github.com",
 		IsHTTPS:  false,
@@ -117,7 +117,7 @@ func TestSSHRemoteAndPATIsolationAndModeSwitch(t *testing.T) {
 		ID:          "github",
 		Type:        config.ProviderGitHub,
 		BaseURL:     "https://github.com",
-		Username:    "leobert",
+		Username:    "alice",
 		GitAuthMode: config.GitAuthModePAT,
 	}); err != nil {
 		t.Fatalf("enable provider PAT mode failed: %v", err)
@@ -126,11 +126,11 @@ func TestSSHRemoteAndPATIsolationAndModeSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveAuthForRemote in provider PAT mode failed: %v", err)
 	}
-	if authPAT.RewriteToURL != "https://github.com/leobert/igit.git" {
-		t.Fatalf("expected RewriteToURL https://github.com/leobert/igit.git, got %q", authPAT.RewriteToURL)
+	if authPAT.RewriteToURL != "https://github.com/alice/igit.git" {
+		t.Fatalf("expected RewriteToURL https://github.com/alice/igit.git, got %q", authPAT.RewriteToURL)
 	}
-	if authPAT.Token != "ghp_super_secret" || authPAT.User != "leobert" {
-		t.Fatalf("expected PAT token & user leobert (not git), got user=%q token=%q", authPAT.User, authPAT.Token)
+	if authPAT.Token != "ghp_super_secret" || authPAT.User != "alice" {
+		t.Fatalf("expected PAT token & user alice (not git), got user=%q token=%q", authPAT.User, authPAT.Token)
 	}
 	if authPAT.SSHPassphrase != "" || authPAT.ProbeAskPass {
 		t.Fatalf("PAT mode must not mix SSH passphrase/probe, got %+v", authPAT)
@@ -161,11 +161,11 @@ func TestSSHRemoteAndPATIsolationAndModeSwitch(t *testing.T) {
 
 	// 方式B：直接修改 .git/config 将远端从 SSH 切为 HTTPS，再切回 SSH
 	oldU, newU, err := svc.SwitchRemoteProtocol(repo.ID, "origin", "https")
-	if err != nil || oldU != "git@github.com:leobert/igit.git" || newU != "https://github.com/leobert/igit.git" {
+	if err != nil || oldU != "git@github.com:alice/igit.git" || newU != "https://github.com/alice/igit.git" {
 		t.Fatalf("SwitchRemoteProtocol(https) unexpected: old=%q new=%q err=%v", oldU, newU, err)
 	}
 	oldU2, newU2, err := svc.SwitchRemoteProtocol(repo.ID, "origin", "ssh")
-	if err != nil || oldU2 != "https://github.com/leobert/igit.git" || newU2 != "git@github.com:leobert/igit.git" {
+	if err != nil || oldU2 != "https://github.com/alice/igit.git" || newU2 != "git@github.com:alice/igit.git" {
 		t.Fatalf("SwitchRemoteProtocol(ssh) unexpected: old=%q new=%q err=%v", oldU2, newU2, err)
 	}
 }
@@ -205,7 +205,7 @@ func TestModeATransparentSSHToHTTPSPushEndToEnd(t *testing.T) {
 	gitinfo.RegisterSelfAskPass(igitBin)
 
 	bareRoot := filepath.Join(tmp, "srv")
-	bareDir := filepath.Join(bareRoot, "leobert", "demo.git")
+	bareDir := filepath.Join(bareRoot, "alice", "demo.git")
 	if err := os.MkdirAll(bareDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestModeATransparentSSHToHTTPSPushEndToEnd(t *testing.T) {
 	runGit(bareDir, "init", "--bare", "-b", "main")
 	runGit(bareDir, "config", "http.receivepack", "true")
 
-	const wantUser = "leobert"
+	const wantUser = "alice"
 	const wantPAT = "pat_mode_a_777"
 
 	gitHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -244,7 +244,7 @@ func TestModeATransparentSSHToHTTPSPushEndToEnd(t *testing.T) {
 
 	repoDir := filepath.Join(tmp, "work")
 	initTestRepoWithCommit(t, repoDir)
-	sshURL := "git@127.0.0.1:leobert/demo.git"
+	sshURL := "git@127.0.0.1:alice/demo.git"
 	runGit(repoDir, "remote", "add", "origin", sshURL)
 
 	repo := &state.Repo{ID: "modea-1", Name: "work", Path: repoDir, Kind: "repo"}

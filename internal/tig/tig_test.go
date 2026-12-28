@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // TestMsys2Terminal 只在 tig 旁边真有 mintty 时才用它。
@@ -101,5 +102,25 @@ func TestLineNoNeedlessQuotes(t *testing.T) {
 	}
 	if got != `tig -C D:\work\repo` {
 		t.Errorf("Line = %q", got)
+	}
+}
+
+func TestTigExeAndTermCmdSecurityValidation(t *testing.T) {
+	// 1. tig.Exe 拒绝非白名单二进制与 UNC 路径
+	for _, bad := range []string{"/bin/sh", "cmd.exe", `\\evil.example\share\tig.exe`} {
+		if _, err := Exe(&config.Config{TigExe: bad}); err == nil {
+			t.Fatalf("tig.Exe must reject unsafe TigExe %q", bad)
+		}
+	}
+
+	// 2. macOS AppleScript 字符串转义与 POSIX 单引号防目录注入
+	poisonDir := `/tmp/repo"$(id); whoami'`
+	quoted := posixQuote(poisonDir)
+	if strings.Contains(quoted, "$(id)") && !strings.HasPrefix(quoted, "'") {
+		t.Fatalf("expected single-quoted POSIX escape, got %q", quoted)
+	}
+	as := appleScriptString(`cd '` + poisonDir + `'`)
+	if !strings.HasPrefix(as, `"`) || !strings.HasSuffix(as, `"`) || !strings.Contains(as, `\"$(id)`) {
+		t.Fatalf("appleScriptString failed to escape double quotes: %q", as)
 	}
 }

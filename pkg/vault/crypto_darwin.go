@@ -1,6 +1,6 @@
 //go:build darwin
 
-package security
+package vault
 
 import (
 	"os/exec"

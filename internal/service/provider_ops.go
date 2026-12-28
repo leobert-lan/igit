@@ -6,11 +6,11 @@ import (
 	"net/url"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/provider"
-	"grscan/internal/security"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/provider"
+	"github.com/leobert-lan/igit/internal/security"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // ProviderSummary 是向 REPL / GUI 暴露的脱敏平台配置摘要（绝不包含明文密钥）。

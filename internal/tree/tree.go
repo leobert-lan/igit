@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	"grscan/internal/render"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // Node 目录树上的一个节点。Children 为空即为叶子。

@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // Options 控制元数据检索行为。

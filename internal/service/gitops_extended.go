@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
 )
 
 // StageFiles 暂存指定文件或全部改动。

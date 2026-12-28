@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"grscan/internal/scope"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func mockRepos() []*state.Repo {

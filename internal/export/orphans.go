@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/render"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // DirOrphanGroup 聚合在同一个父目录下的游离仓库集合

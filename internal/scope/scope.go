@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // 维度。repo 可省略：字符串里只写名字，解析时查清单发现它是仓库就切到仓库节点。

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // IgnoreFileContent 表示忽略规则文件的读取结果。

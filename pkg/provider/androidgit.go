@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/config"
+	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
 // AndroidGitDriver 实现手机端 AndroidGit 摆渡网关驱动，严格对齐 AndroidGit 与 GitSyncer 规约。
 type AndroidGitDriver struct{}
 
-func (d *AndroidGitDriver) Type() config.ProviderType { return config.ProviderAndroidGit }
+func (d *AndroidGitDriver) Type() ProviderType { return ProviderAndroidGit }
 
 func (d *AndroidGitDriver) TokenGuide(baseURL string) TokenGuide {
 	return TokenGuide{
@@ -28,10 +28,10 @@ func (d *AndroidGitDriver) TokenGuide(baseURL string) TokenGuide {
 	}
 }
 
-func (d *AndroidGitDriver) baseURL(profile config.ProviderProfile) (string, error) {
+func (d *AndroidGitDriver) baseURL(profile ProviderProfile) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
 	if base == "" {
-		return "", fmt.Errorf("AndroidGit 服务地址不能为空（例: http://192.168.1.100:8080）")
+		return "", fmt.Errorf("AndroidGit 服务地址不能为空（例: http://192.0.2.20:8080）")
 	}
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		base = "http://" + base
@@ -48,14 +48,14 @@ func (d *AndroidGitDriver) basicAuthHeader(username, token string) (headerVal st
 	return "Basic " + b64, b64
 }
 
-func (d *AndroidGitDriver) authHeaders(profile config.ProviderProfile, token string) map[string]string {
+func (d *AndroidGitDriver) authHeaders(profile ProviderProfile, token string) map[string]string {
 	if auth, _ := d.basicAuthHeader(profile.Username, token); auth != "" {
 		return map[string]string{"Authorization": auth}
 	}
 	return nil
 }
 
-func (d *AndroidGitDriver) httpOpts(profile config.ProviderProfile, timeout time.Duration) HTTPClientOptions {
+func (d *AndroidGitDriver) httpOpts(profile ProviderProfile, timeout time.Duration) HTTPClientOptions {
 	return HTTPClientOptions{
 		Timeout:          timeout,
 		BypassProxy:      profile.ShouldBypassProxy(),
@@ -63,7 +63,7 @@ func (d *AndroidGitDriver) httpOpts(profile config.ProviderProfile, timeout time
 	}
 }
 
-func (d *AndroidGitDriver) Verify(ctx context.Context, profile config.ProviderProfile, token string) (*VerifyResult, error) {
+func (d *AndroidGitDriver) Verify(ctx context.Context, profile ProviderProfile, token string) (*VerifyResult, error) {
 	base, err := d.baseURL(profile)
 	if err != nil {
 		return &VerifyResult{OK: false, Message: err.Error()}, err
@@ -101,6 +101,144 @@ func (d *AndroidGitDriver) Verify(ctx context.Context, profile config.ProviderPr
 		Message:   msg,
 		BaseURL:   base,
 	}, nil
+}
+
+// ProbeRepo 使用轻量 /ping + /api/v1/repos/refs 探活 AndroidGit 仓库与分支最新 SHA（零 git 进程、支持未建仓识别）。
+func (d *AndroidGitDriver) ProbeRepo(ctx context.Context, profile ProviderProfile, token, remotePath, expectedBranch string) (*gittransport.ProbeResult, error) {
+	start := time.Now()
+	base, err := d.baseURL(profile)
+	if err != nil {
+		return &gittransport.ProbeResult{}, &gittransport.TransportError{
+			Kind:       gittransport.ErrKindOther,
+			ProviderID: profile.ID,
+			Message:    err.Error(),
+			Cause:      err,
+		}
+	}
+
+	// 1. /ping 快速探活
+	pingCode, _, _, perr := doJSONWithOpts(ctx, http.MethodGet, base+"/ping", d.authHeaders(profile, token), nil, d.httpOpts(profile, 4*time.Second))
+	if perr != nil {
+		te := gittransport.ClassifyError(perr, perr.Error(), true)
+		if te.Kind == gittransport.ErrKindOther {
+			te.Kind = gittransport.ErrKindUnreachable
+		}
+		te.ProviderID = profile.ID
+		te.EffectiveURL = base
+		return &gittransport.ProbeResult{
+			Reachable: false,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   te.Message,
+		}, te
+	}
+	if pingCode == http.StatusUnauthorized || pingCode == http.StatusForbidden {
+		te := &gittransport.TransportError{
+			Kind:         gittransport.ErrKindAuthHTTPS,
+			ProviderID:   profile.ID,
+			EffectiveURL: base,
+			HTTPStatus:   pingCode,
+			Message:      fmt.Sprintf("AndroidGit 鉴权失败 (HTTP %d)", pingCode),
+		}
+		return &gittransport.ProbeResult{Reachable: true, LatencyMS: time.Since(start).Milliseconds(), Message: te.Message}, te
+	}
+	if pingCode == 507 {
+		te := &gittransport.TransportError{
+			Kind:         gittransport.ErrKindStorageFull507,
+			ProviderID:   profile.ID,
+			EffectiveURL: base,
+			HTTPStatus:   507,
+			Message:      "AndroidGit 手机存储空间不足 (HTTP 507)",
+		}
+		return &gittransport.ProbeResult{Reachable: true, LatencyMS: time.Since(start).Milliseconds(), Message: te.Message}, te
+	}
+	if pingCode != http.StatusOK {
+		te := &gittransport.TransportError{
+			Kind:         gittransport.ErrKindUnreachable,
+			ProviderID:   profile.ID,
+			EffectiveURL: base,
+			HTTPStatus:   pingCode,
+			Message:      fmt.Sprintf("AndroidGit /ping 响应异常 (HTTP %d)", pingCode),
+		}
+		return &gittransport.ProbeResult{Reachable: false, LatencyMS: time.Since(start).Milliseconds(), Message: te.Message}, te
+	}
+
+	// 2. /api/v1/repos/refs 查询目标仓存在性与分支 SHA
+	normPath := normalizeAndroidPath(remotePath)
+	res := &gittransport.ProbeResult{
+		Reachable: true,
+		LatencyMS: time.Since(start).Milliseconds(),
+	}
+	if normPath == "" {
+		return res, nil
+	}
+
+	refsCode, _, refsBody, rerr := doJSONWithOpts(ctx, http.MethodGet, base+"/api/v1/repos/refs", d.authHeaders(profile, token), nil, d.httpOpts(profile, 5*time.Second))
+	res.LatencyMS = time.Since(start).Milliseconds()
+	if rerr != nil {
+		te := gittransport.ClassifyError(rerr, rerr.Error(), true)
+		te.ProviderID = profile.ID
+		te.EffectiveURL = base
+		return res, te
+	}
+	if refsCode == http.StatusUnauthorized || refsCode == http.StatusForbidden {
+		te := &gittransport.TransportError{
+			Kind:         gittransport.ErrKindAuthHTTPS,
+			ProviderID:   profile.ID,
+			EffectiveURL: base,
+			HTTPStatus:   refsCode,
+			Message:      fmt.Sprintf("AndroidGit 鉴权失败 (HTTP %d)", refsCode),
+		}
+		return res, te
+	}
+	if refsCode == 507 {
+		te := &gittransport.TransportError{
+			Kind:         gittransport.ErrKindStorageFull507,
+			ProviderID:   profile.ID,
+			EffectiveURL: base,
+			HTTPStatus:   507,
+			Message:      "AndroidGit 手机存储空间不足 (HTTP 507)",
+		}
+		return res, te
+	}
+	if refsCode != http.StatusOK {
+		return res, nil
+	}
+
+	var refsMap map[string]struct {
+		Heads map[string]string `json:"heads"`
+		Tags  map[string]string `json:"tags"`
+	}
+	if err := json.Unmarshal(refsBody, &refsMap); err != nil {
+		return res, nil
+	}
+
+	wantBranch := strings.TrimSpace(expectedBranch)
+	for rawKey, entry := range refsMap {
+		if !strings.EqualFold(normalizeAndroidPath(rawKey), normPath) {
+			continue
+		}
+		res.RepoExists = true
+		if wantBranch != "" {
+			for bName, sha := range entry.Heads {
+				cleanB := strings.TrimPrefix(strings.TrimSpace(bName), "refs/heads/")
+				if cleanB == wantBranch && strings.TrimSpace(sha) != "" {
+					res.BranchExists = true
+					res.RemoteHeadSHA = strings.TrimSpace(sha)
+					break
+				}
+			}
+		} else {
+			for _, sha := range entry.Heads {
+				if strings.TrimSpace(sha) != "" {
+					res.BranchExists = true
+					res.RemoteHeadSHA = strings.TrimSpace(sha)
+					break
+				}
+			}
+		}
+		break
+	}
+	return res, nil
 }
 
 // ClassifyAndroidGroup 对齐 AndroidGit repo_classifier_rules.json 默认规则，用于未指定分组时的自动建议。
@@ -179,14 +317,7 @@ func FormatAndroidRepoPath(namespace, repoName, targetOrg string, maskRules map[
 }
 
 func normalizeAndroidPath(p string) string {
-	clean := strings.Trim(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "/")
-	if clean == "" {
-		return ""
-	}
-	if !strings.HasSuffix(clean, ".git") {
-		clean += ".git"
-	}
-	return clean
+	return NormalizeRemotePath(p)
 }
 
 func androidSlugLeaf(p string) string {
@@ -197,7 +328,7 @@ func androidSlugLeaf(p string) string {
 	return strings.ToLower(clean)
 }
 
-func (d *AndroidGitDriver) ListOwners(ctx context.Context, profile config.ProviderProfile, token string) ([]OwnerOption, error) {
+func (d *AndroidGitDriver) ListOwners(ctx context.Context, profile ProviderProfile, token string) ([]OwnerOption, error) {
 	var out []OwnerOption
 	seen := map[string]bool{}
 	add := func(name, label string) {
@@ -247,7 +378,7 @@ func (d *AndroidGitDriver) ListOwners(ctx context.Context, profile config.Provid
 	return out, nil
 }
 
-func (d *AndroidGitDriver) resolveTargetOrg(profile config.ProviderProfile, req CreateRepoRequest) string {
+func (d *AndroidGitDriver) resolveTargetOrg(profile ProviderProfile, req CreateRepoRequest) string {
 	for _, cand := range []string{req.TargetOrg, req.Owner, req.Group, profile.DefaultOwner} {
 		if s := strings.TrimSpace(cand); s != "" {
 			return s
@@ -256,7 +387,7 @@ func (d *AndroidGitDriver) resolveTargetOrg(profile config.ProviderProfile, req 
 	return ClassifyAndroidGroup(req.Namespace, req.Name)
 }
 
-func (d *AndroidGitDriver) CheckRepo(ctx context.Context, profile config.ProviderProfile, token string, req CreateRepoRequest) (*RemoteRepoCheck, error) {
+func (d *AndroidGitDriver) CheckRepo(ctx context.Context, profile ProviderProfile, token string, req CreateRepoRequest) (*RemoteRepoCheck, error) {
 	base, err := d.baseURL(profile)
 	if err != nil {
 		return nil, err
@@ -324,7 +455,7 @@ func (d *AndroidGitDriver) CheckRepo(ctx context.Context, profile config.Provide
 	}, nil
 }
 
-func (d *AndroidGitDriver) CreateRepo(_ context.Context, profile config.ProviderProfile, _ string, req CreateRepoRequest) (*CreatedRepo, error) {
+func (d *AndroidGitDriver) CreateRepo(_ context.Context, profile ProviderProfile, _ string, req CreateRepoRequest) (*CreatedRepo, error) {
 	base, err := d.baseURL(profile)
 	if err != nil {
 		return nil, err
@@ -354,7 +485,7 @@ func buildAndroidCleanURL(base, remotePath string) string {
 	return strings.TrimRight(base, "/") + "/" + strings.Join(segs, "/")
 }
 
-func (d *AndroidGitDriver) BuildRemoteURL(profile config.ProviderProfile, req CreateRepoRequest) string {
+func (d *AndroidGitDriver) BuildRemoteURL(profile ProviderProfile, req CreateRepoRequest) string {
 	base, err := d.baseURL(profile)
 	if err != nil {
 		return ""
@@ -364,8 +495,21 @@ func (d *AndroidGitDriver) BuildRemoteURL(profile config.ProviderProfile, req Cr
 	return buildAndroidCleanURL(base, remotePath)
 }
 
+// ResolveManifestURL 离线无歧义拼装 AndroidGit 干净 URL（忽略 protocol，恒为 HTTP(S)）。
+func (d *AndroidGitDriver) ResolveManifestURL(profile ProviderProfile, remotePath, _ string) (string, error) {
+	base, err := d.baseURL(profile)
+	if err != nil {
+		return "", err
+	}
+	norm := normalizeAndroidPath(remotePath)
+	if norm == "" {
+		return "", fmt.Errorf("AndroidGit remotePath 不能为空")
+	}
+	return buildAndroidCleanURL(base, norm), nil
+}
+
 // BuildPushGitConfigs 构造推送/拉取 AndroidGit 所需的 Preemptive Basic Auth、代理绕过、X-Git-* 元数据与 HTTP/1.1 稳定性参数。
-func (d *AndroidGitDriver) BuildPushGitConfigs(profile config.ProviderProfile, token string, meta *AndroidMetaHeaders) ([]string, map[string]string, []string) {
+func (d *AndroidGitDriver) BuildPushGitConfigs(profile ProviderProfile, token string, meta *AndroidMeta) ([]string, map[string]string, []string) {
 	var cfgs []string
 	var env map[string]string
 	var redactions []string
@@ -379,6 +523,15 @@ func (d *AndroidGitDriver) BuildPushGitConfigs(profile config.ProviderProfile, t
 					"NO_PROXY": u.Hostname(),
 					"no_proxy": u.Hostname(),
 				}
+			}
+		}
+	}
+
+	if profile.AllowInsecureSSL {
+		if base, err := d.baseURL(profile); err == nil {
+			if u, uerr := url.Parse(base); uerr == nil && strings.EqualFold(u.Scheme, "https") && u.Host != "" {
+				origin := strings.ToLower(u.Scheme) + "://" + u.Host
+				cfgs = append(cfgs, "-c", fmt.Sprintf("http.%s.sslVerify=false", origin))
 			}
 		}
 	}

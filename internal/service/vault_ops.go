@@ -3,9 +3,9 @@ package service
 import (
 	"errors"
 
-	"grscan/internal/config"
-	"grscan/internal/security"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/security"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // VaultRequiredError 是结构化错误，指示需要初始化或解锁保险库后方可继续使用受保护密钥。

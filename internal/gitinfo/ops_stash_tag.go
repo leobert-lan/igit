@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
 // StashItem 表示单条贮藏记录。
@@ -376,7 +378,7 @@ func GitFetchCapturedOpts(dir, gitExe, remote string, prune bool, auth GitAuthCo
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmdArgs := append(buildAuthGitPrefixArgs(auth, true), "-C", dir, "fetch")
+	cmdArgs := []string{"-C", dir, "fetch"}
 	if prune {
 		cmdArgs = append(cmdArgs, "--prune")
 	}
@@ -386,10 +388,12 @@ func GitFetchCapturedOpts(dir, gitExe, remote string, prune bool, auth GitAuthCo
 		}
 		cmdArgs = append(cmdArgs, remote)
 	}
-	cmd := exec.CommandContext(ctx, exe, cmdArgs...)
-	attachNonInteractiveEnv(cmd, auth)
+	cmd, cleanup := gittransport.PrepareCmd(ctx, exe, auth, cmdArgs...)
+	if cleanup != nil {
+		defer cleanup()
+	}
 	out, err := cmd.CombinedOutput()
-	msg := sanitizeAuthLeak(strings.TrimSpace(string(out)), auth.allSecrets()...)
+	msg := sanitizeAuthLeak(strings.TrimSpace(string(out)), auth.AllSecrets()...)
 	if err != nil {
 		if msg != "" {
 			return "", fmt.Errorf("fetch 失败: %s", msg)
@@ -414,11 +418,12 @@ func GitPushTagCaptured(dir, gitExe, remote, tagName string, auth GitAuthContext
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	cmdArgs := append(buildAuthGitPrefixArgs(auth, true), "-C", dir, "push", remote, "refs/tags/"+tagName)
-	cmd := exec.CommandContext(ctx, exe, cmdArgs...)
-	attachNonInteractiveEnv(cmd, auth)
+	cmd, cleanup := gittransport.PrepareCmd(ctx, exe, auth, "-C", dir, "push", remote, "refs/tags/"+tagName)
+	if cleanup != nil {
+		defer cleanup()
+	}
 	out, err := cmd.CombinedOutput()
-	msg := sanitizeAuthLeak(strings.TrimSpace(string(out)), auth.allSecrets()...)
+	msg := sanitizeAuthLeak(strings.TrimSpace(string(out)), auth.AllSecrets()...)
 	if err != nil {
 		if msg != "" {
 			return "", fmt.Errorf("推送标签失败: %s", msg)
@@ -429,13 +434,5 @@ func GitPushTagCaptured(dir, gitExe, remote, tagName string, auth GitAuthContext
 }
 
 func sanitizeAuthLeak(msg string, secrets ...string) string {
-	if msg == "" {
-		return msg
-	}
-	for _, secret := range secrets {
-		if secret != "" {
-			msg = strings.ReplaceAll(msg, secret, "***")
-		}
-	}
-	return msg
+	return gittransport.SanitizeSecrets(msg, secrets...)
 }

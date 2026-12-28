@@ -8,14 +8,12 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"grscan/internal/config"
 )
 
 // GitHubDriver 实现 GitHub Personal Access Token 平台驱动。
 type GitHubDriver struct{}
 
-func (d *GitHubDriver) Type() config.ProviderType { return config.ProviderGitHub }
+func (d *GitHubDriver) Type() ProviderType { return ProviderGitHub }
 
 func (d *GitHubDriver) TokenGuide(baseURL string) TokenGuide {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -31,7 +29,7 @@ func (d *GitHubDriver) TokenGuide(baseURL string) TokenGuide {
 	}
 }
 
-func (d *GitHubDriver) apiBase(profile config.ProviderProfile) string {
+func (d *GitHubDriver) apiBase(profile ProviderProfile) string {
 	base := strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
 	if base == "" || strings.EqualFold(base, "https://github.com") || strings.EqualFold(base, "http://github.com") {
 		return "https://api.github.com"
@@ -45,7 +43,7 @@ func (d *GitHubDriver) apiBase(profile config.ProviderProfile) string {
 	return base + "/api/v3"
 }
 
-func (d *GitHubDriver) webBase(profile config.ProviderProfile) string {
+func (d *GitHubDriver) webBase(profile ProviderProfile) string {
 	base := strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
 	if base == "" {
 		return "https://github.com"
@@ -61,7 +59,7 @@ func (d *GitHubDriver) authHeaders(token string) map[string]string {
 	}
 }
 
-func (d *GitHubDriver) Verify(ctx context.Context, profile config.ProviderProfile, token string) (*VerifyResult, error) {
+func (d *GitHubDriver) Verify(ctx context.Context, profile ProviderProfile, token string) (*VerifyResult, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return &VerifyResult{OK: false, Message: "未配置 GitHub Personal Access Token"}, fmt.Errorf("未配置 GitHub Personal Access Token")
@@ -106,7 +104,7 @@ func (d *GitHubDriver) Verify(ctx context.Context, profile config.ProviderProfil
 	}, nil
 }
 
-func (d *GitHubDriver) ListOwners(ctx context.Context, profile config.ProviderProfile, token string) ([]OwnerOption, error) {
+func (d *GitHubDriver) ListOwners(ctx context.Context, profile ProviderProfile, token string) ([]OwnerOption, error) {
 	var out []OwnerOption
 	seen := map[string]bool{}
 	add := func(name, kind, label string) {
@@ -143,7 +141,7 @@ func (d *GitHubDriver) ListOwners(ctx context.Context, profile config.ProviderPr
 	return out, nil
 }
 
-func (d *GitHubDriver) CheckRepo(ctx context.Context, profile config.ProviderProfile, token string, req CreateRepoRequest) (*RemoteRepoCheck, error) {
+func (d *GitHubDriver) CheckRepo(ctx context.Context, profile ProviderProfile, token string, req CreateRepoRequest) (*RemoteRepoCheck, error) {
 	owner := strings.TrimSpace(req.Owner)
 	if owner == "" {
 		owner = strings.TrimSpace(profile.DefaultOwner)
@@ -186,7 +184,7 @@ func (d *GitHubDriver) CheckRepo(ctx context.Context, profile config.ProviderPro
 	}
 }
 
-func (d *GitHubDriver) CreateRepo(ctx context.Context, profile config.ProviderProfile, token string, req CreateRepoRequest) (*CreatedRepo, error) {
+func (d *GitHubDriver) CreateRepo(ctx context.Context, profile ProviderProfile, token string, req CreateRepoRequest) (*CreatedRepo, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, fmt.Errorf("未配置 GitHub Personal Access Token")
@@ -269,7 +267,7 @@ func (d *GitHubDriver) CreateRepo(ctx context.Context, profile config.ProviderPr
 	return nil, fmt.Errorf("创建 GitHub 仓库失败 (HTTP %d): %s", code, snippet(body))
 }
 
-func (d *GitHubDriver) BuildRemoteURL(profile config.ProviderProfile, req CreateRepoRequest) string {
+func (d *GitHubDriver) BuildRemoteURL(profile ProviderProfile, req CreateRepoRequest) string {
 	owner := strings.TrimSpace(req.Owner)
 	if owner == "" {
 		owner = strings.TrimSpace(profile.DefaultOwner)
@@ -278,22 +276,38 @@ func (d *GitHubDriver) BuildRemoteURL(profile config.ProviderProfile, req Create
 		owner = strings.TrimSpace(profile.Username)
 	}
 	repoName := sanitizeRepoSlug(req.Name)
-	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
+	rp := repoName + ".git"
+	if owner != "" {
+		rp = owner + "/" + rp
+	}
+	u, _ := d.ResolveManifestURL(profile, rp, req.Protocol)
+	return u
+}
+
+func (d *GitHubDriver) ResolveManifestURL(profile ProviderProfile, remotePath, protocol string) (string, error) {
+	norm := NormalizeRemotePath(remotePath)
+	if norm == "" {
+		return "", fmt.Errorf("GitHub remotePath 不能为空")
+	}
+	proto := strings.ToLower(strings.TrimSpace(protocol))
 	if proto == "" {
 		proto = profile.ResolvedProtocol()
 	}
 	base := d.webBase(profile)
 	if proto == "ssh" {
-		host := "github.com"
-		if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
-			host = u.Hostname()
+		host := strings.TrimSpace(profile.SSHHost)
+		if host == "" {
+			host = "github.com"
+			if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
+				host = u.Hostname()
+			}
 		}
-		return fmt.Sprintf("git@%s:%s/%s.git", host, owner, repoName)
+		return formatSSHURL(profile.ResolvedSSHUser(), host, profile.SSHPort, norm), nil
 	}
-	return fmt.Sprintf("%s/%s/%s.git", base, owner, repoName)
+	return base + "/" + norm, nil
 }
 
-func (d *GitHubDriver) BuildPushGitConfigs(_ config.ProviderProfile, _ string, _ *AndroidMetaHeaders) ([]string, map[string]string, []string) {
+func (d *GitHubDriver) BuildPushGitConfigs(_ ProviderProfile, _ string, _ *AndroidMeta) ([]string, map[string]string, []string) {
 	return nil, nil, nil
 }
 

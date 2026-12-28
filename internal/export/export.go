@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/render"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // CSV 导出，带 UTF-8 BOM，Excel 双击直接打开不乱码。

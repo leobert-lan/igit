@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // GroupChange 记录单个仓库的分组变更前后快照，供前端确认提示与 Undo 使用。

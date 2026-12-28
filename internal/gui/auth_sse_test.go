@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/service"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func TestGitOpsAuthChallengeResponseStructure(t *testing.T) {

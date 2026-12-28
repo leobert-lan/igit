@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/render"
-	"grscan/internal/scope"
-	"grscan/internal/state"
-	"grscan/internal/tree"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/tree"
 )
 
 // ScopeFileName 计算当前作用域专有报告的文件名

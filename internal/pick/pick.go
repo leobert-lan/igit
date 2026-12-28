@@ -20,8 +20,8 @@ import (
 	"strings"
 
 	"github.com/mattn/go-isatty"
-	"grscan/internal/scope"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // Opt 定宾语要的上下文。

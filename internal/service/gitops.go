@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/provider"
-	"grscan/internal/security"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/provider"
+	"github.com/leobert-lan/igit/internal/security"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // RemoteAuthOverride 允许前端在一次远端操作中传入临时（或验证后自动保存的）凭据与协议覆盖。

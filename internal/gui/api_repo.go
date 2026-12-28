@@ -2,16 +2,17 @@ package gui
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/render"
-	"grscan/internal/service"
-	"grscan/internal/state"
-	"grscan/internal/tig"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/tig"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 type remoteStatusDTO struct {
@@ -41,6 +42,25 @@ type repoDetailDTO struct {
 	Nested      []repoViewDTO           `json:"nested"`
 	Groups      []string                `json:"groups"`
 	GlobalTags  []tagCountDTO           `json:"global_tags"`
+}
+
+func stripURLPasswordOnly(raw string) string {
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPwd := u.User.Password(); !hasPwd {
+		return raw
+	}
+	if uname := u.User.Username(); uname != "" {
+		u.User = url.User(uname)
+	} else {
+		u.User = nil
+	}
+	return u.String()
 }
 
 func (s *Server) registerRepoRoutes(mux *http.ServeMux) {
@@ -129,8 +149,8 @@ func (s *Server) handleRepoDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		remotes = append(remotes, remoteStatusDTO{
 			Name:              rm.Name,
-			FetchURL:          rm.FetchURL,
-			PushURL:           rm.PushURL,
+			FetchURL:          stripURLPasswordOnly(rm.FetchURL),
+			PushURL:           stripURLPasswordOnly(rm.PushURL),
 			User:              user,
 			Host:              rm.Host,
 			IsHTTPS:           rm.IsHTTPS,

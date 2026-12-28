@@ -8,10 +8,10 @@ import (
 	"net/url"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/provider"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/provider"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // SharePlan 描述针对某个本地仓库分享到指定平台前的完整预检与默认建议。

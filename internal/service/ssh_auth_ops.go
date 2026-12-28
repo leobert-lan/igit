@@ -6,10 +6,10 @@ import (
 	"sort"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/security"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/security"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // SSHKeyEntry 描述一把已缓存或存入保险库的 SSH 私钥口令条目（绝不包含明文口令）。

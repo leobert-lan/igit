@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // MergeResult 描述 merge / cherry-pick 执行结果，将冲突转化为一等结构化状态。

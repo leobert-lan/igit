@@ -3,8 +3,8 @@
 > **【定位：永驻分析与设计规范 / Living Spec】**  
 > **创建日期**：2026-10-20  
 > **核心原则**：**“如非必要，不使用复杂命令参数，选项交互永远是第一优先级！”**  
-> **关联代码**：[`main.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/main.go), [`commands_gitops.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/commands_gitops.go), [`internal/pick/menu.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/internal/pick/menu.go)  
-> **前置参考**：[`docs/DESIGN-group-tag.md`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/docs/DESIGN-group-tag.md), [`internal/export/wizard.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/internal/export/wizard.go)
+> **关联代码**：[`main.go`](../main.go), [`commands_gitops.go`](../commands_gitops.go), [`internal/pick/menu.go`](../internal/pick/menu.go)  
+> **前置参考**：[`docs/DESIGN-group-tag.md`](../docs/DESIGN-group-tag.md), [`internal/export/wizard.go`](../internal/export/wizard.go)
 
 ---
 
@@ -153,8 +153,8 @@ igit unhide D:\repos\temp_build
 不同 Git 平台（公司内部私有 GitLab、GitHub、Gitee）的账号经常不同。
 目前命令为：
 ```bash
-igit remote user origin zhangsan
-igit remote remember gitlab.mycompany.com zhangsan
+igit remote user origin alice
+igit remote remember gitlab.mycompany.com alice
 ```
 语法晦涩，用户经常记不住。
 
@@ -164,10 +164,10 @@ igit remote remember gitlab.mycompany.com zhangsan
 仓库: client-core (当前分支: main)
 远端配置:
   origin -> https://gitlab.internal.net/rd/client-core.git
-  检测到当前 Host: gitlab.internal.net (已记忆账号: zhangsan)
+  检测到当前 Host: gitlab.internal.net (已记忆账号: alice)
 ------------------------------------------------------------
 请选择操作:
-  1) 为当前仓库绑定用户名 [当前: 未绑定 -> 选定将写入 URL: https://zhangsan@gitlab...]
+  1) 为当前仓库绑定用户名 [当前: 未绑定 -> 选定将写入 URL: https://alice@gitlab...]
   2) 修改/记忆该域名 (gitlab.internal.net) 的常用账号
   3) 清除当前仓库 URL 中的内嵌用户名
   4) 连通性测试 (git ls-remote 验证鉴权是否有效)

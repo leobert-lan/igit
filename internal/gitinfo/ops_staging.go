@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 func nonInteractiveGitCmd(ctx context.Context, exe string, args ...string) *exec.Cmd {

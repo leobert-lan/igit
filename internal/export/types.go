@@ -1,9 +1,9 @@
 package export
 
 import (
-	"grscan/internal/config"
-	"grscan/internal/scope"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 // Context 封装导出的上下文信息

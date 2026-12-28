@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/gitinfo"
+	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
 const (
@@ -98,7 +98,7 @@ func BuildSyncerMetaCommit(ctx context.Context, repoDir, gitExe string, env *Syn
 	if env == nil {
 		return "", errors.New("metadata envelope cannot be nil")
 	}
-	exe := gitinfo.ResolveGit(gitExe)
+	exe := gittransport.ResolveGit(gitExe)
 	if exe == "" {
 		return "", errors.New("未找到 git 可执行文件")
 	}
@@ -119,16 +119,17 @@ func BuildSyncerMetaCommit(ctx context.Context, repoDir, gitExe string, env *Syn
 		return "", fmt.Errorf("加密 syncer-meta 失败: %w", err)
 	}
 
-	runPlumbing := func(stdin string, extraEnv []string, args ...string) (string, error) {
+	runPlumbing := func(stdin string, extraEnv map[string]string, args ...string) (string, error) {
 		pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		fullArgs := append([]string{"-C", repoDir}, args...)
 		cmd := exec.CommandContext(pCtx, exe, fullArgs...)
+		cmd.WaitDelay = gittransport.DefaultWaitDelay
 		if stdin != "" {
 			cmd.Stdin = strings.NewReader(stdin)
 		}
 		if len(extraEnv) > 0 {
-			cmd.Env = append(os.Environ(), extraEnv...)
+			cmd.Env = gittransport.MergeEnv(os.Environ(), extraEnv)
 		}
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
@@ -139,26 +140,21 @@ func BuildSyncerMetaCommit(ctx context.Context, repoDir, gitExe string, env *Syn
 		return strings.TrimSpace(stdout.String()), nil
 	}
 
-	// 1. 写入 Blob
 	blobHash, err := runPlumbing(encB64, nil, "hash-object", "-w", "--stdin")
 	if err != nil {
 		return "", err
 	}
-
-	// 2. 写入 Tree（仅含 syncer.enc）
 	treeEntry := fmt.Sprintf("100644 blob %s\t%s\n", blobHash, SyncerMetaFileName)
 	treeHash, err := runPlumbing(treeEntry, nil, "mktree")
 	if err != nil {
 		return "", err
 	}
-
-	// 3. 构造孤儿 Commit
 	commitMsg := fmt.Sprintf("chore(sync): initialize repository syncer metadata envelope [%s]", cp.Project)
-	authorEnv := []string{
-		"GIT_AUTHOR_NAME=GitSyncer",
-		"GIT_AUTHOR_EMAIL=syncer@system.local",
-		"GIT_COMMITTER_NAME=GitSyncer",
-		"GIT_COMMITTER_EMAIL=syncer@system.local",
+	authorEnv := map[string]string{
+		"GIT_AUTHOR_NAME":     "GitSyncer",
+		"GIT_AUTHOR_EMAIL":    "syncer@system.local",
+		"GIT_COMMITTER_NAME":  "GitSyncer",
+		"GIT_COMMITTER_EMAIL": "syncer@system.local",
 	}
 	commitHash, err := runPlumbing("", authorEnv, "commit-tree", treeHash, "-m", commitMsg)
 	if err != nil {
@@ -168,20 +164,21 @@ func BuildSyncerMetaCommit(ctx context.Context, repoDir, gitExe string, env *Syn
 }
 
 // PushSyncerMetaBranch 将构造好的孤儿提交定向推送到远端 refs/heads/syncer-meta（不检出、不改动本地 HEAD）。
-func PushSyncerMetaBranch(repoDir, gitExe, remoteName, commitHash string, auth gitinfo.GitAuthContext) (string, error) {
+func PushSyncerMetaBranch(ctx context.Context, repoDir, gitExe, remoteName, commitHash string, auth gittransport.AuthContext) (string, error) {
 	refspec := fmt.Sprintf("+%s:refs/heads/%s", strings.TrimSpace(commitHash), SyncerMetaBranchName)
-	return gitinfo.GitPushRefspecsCaptured(repoDir, gitExe, remoteName, []string{refspec}, nil, auth)
+	return gittransport.PushRefspecs(ctx, repoDir, gitExe, remoteName, []string{refspec}, nil, auth, true)
 }
 
 // ReadSyncerMetaFromRef 从指定引用（如 refs/heads/syncer-meta 或 origin/syncer-meta）读取并解密元数据。
 func ReadSyncerMetaFromRef(ctx context.Context, repoDir, gitExe, ref, passphrase string) (*SyncerMetadataEnvelope, error) {
-	exe := gitinfo.ResolveGit(gitExe)
+	exe := gittransport.ResolveGit(gitExe)
 	if exe == "" {
 		return nil, errors.New("未找到 git 可执行文件")
 	}
 	pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(pCtx, exe, "-C", repoDir, "cat-file", "-p", fmt.Sprintf("%s:%s", ref, SyncerMetaFileName))
+	cmd := exec.CommandContext(pCtx, exe, "--no-optional-locks", "-C", repoDir, "cat-file", "-p", fmt.Sprintf("%s:%s", ref, SyncerMetaFileName))
+	cmd.WaitDelay = gittransport.DefaultWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -199,13 +196,15 @@ func ReadSyncerMetaFromRef(ctx context.Context, repoDir, gitExe, ref, passphrase
 
 // DetectExistingSyncerMeta 尝试从本地仓库已有的 syncer-meta 分支或远端追踪分支读取元数据用于自动预填。
 func DetectExistingSyncerMeta(ctx context.Context, repoDir, gitExe, passphrase string) *SyncerMetadataEnvelope {
-	exe := gitinfo.ResolveGit(gitExe)
+	exe := gittransport.ResolveGit(gitExe)
 	if exe == "" {
 		return nil
 	}
 	pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(pCtx, exe, "-C", repoDir, "for-each-ref", "--format=%(refname)", "refs/heads/"+SyncerMetaBranchName, "refs/remotes/*/"+SyncerMetaBranchName).Output()
+	cmd := exec.CommandContext(pCtx, exe, "--no-optional-locks", "-C", repoDir, "for-each-ref", "--format=%(refname)", "refs/heads/"+SyncerMetaBranchName, "refs/remotes/*/"+SyncerMetaBranchName)
+	cmd.WaitDelay = gittransport.DefaultWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
 		return nil
 	}

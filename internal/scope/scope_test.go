@@ -3,8 +3,8 @@ package scope
 import (
 	"testing"
 
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 func mkRepo(path, name, group string, tags ...string) *state.Repo {

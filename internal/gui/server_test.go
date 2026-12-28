@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"grscan/internal/config"
-	"grscan/internal/service"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func newTestServer(t *testing.T) (*Server, *service.Service) {

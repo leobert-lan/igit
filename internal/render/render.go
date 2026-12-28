@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // View 控制列表输出的形态。

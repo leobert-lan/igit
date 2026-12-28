@@ -8,10 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/scan"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/scan"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
+	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
 // RootStatus 描述单个扫描根目录的实时概览。
@@ -142,19 +143,12 @@ func underAnyConfigRoot(p string, roots []string) bool {
 	return false
 }
 
-// AddScanRoot 添加扫描根目录（支持 ~ 展开，校验目标目录存在）。
+// AddScanRoot 添加扫描根目录（支持 ~ 展开，校验目标目录存在且拒绝 UNC / 控制字符）。
 func (s *Service) AddScanRoot(raw string) (string, bool, error) {
 	p := expandHomePath(raw)
-	if p == "" {
-		return "", false, fmt.Errorf("目录路径不能为空")
-	}
-	abs, err := filepath.Abs(p)
+	abs, err := gittransport.ValidateLocalDirPath(p)
 	if err != nil {
 		return "", false, err
-	}
-	fi, err := os.Stat(abs)
-	if err != nil || !fi.IsDir() {
-		return "", false, fmt.Errorf("目录不存在: %s", abs)
 	}
 	var added bool
 	var clean string
@@ -260,16 +254,34 @@ func (s *Service) UpdateSettings(patch SettingsPatch) error {
 			cfg.Deep = *patch.Deep
 		}
 		if patch.GitExe != nil {
-			cfg.GitExe = strings.TrimSpace(*patch.GitExe)
+			cleanGit, err := gittransport.ValidateGitExe(*patch.GitExe)
+			if err != nil {
+				return fmt.Errorf("git_exe 校验失败: %w", err)
+			}
+			cfg.GitExe = cleanGit
 		}
 		if patch.TigExe != nil {
-			cfg.TigExe = strings.TrimSpace(*patch.TigExe)
+			cleanTig, err := gittransport.ValidateTigExe(*patch.TigExe)
+			if err != nil {
+				return fmt.Errorf("tig_exe 校验失败: %w", err)
+			}
+			cfg.TigExe = cleanTig
 		}
 		if patch.TermCmd != nil {
-			cfg.TermCmd = strings.TrimSpace(*patch.TermCmd)
+			trimmed := strings.TrimSpace(*patch.TermCmd)
+			if err := gittransport.ValidateTermCmdTemplate(trimmed); err != nil {
+				return fmt.Errorf("term_cmd 校验失败: %w", err)
+			}
+			cfg.TermCmd = trimmed
 		}
 		if patch.ExportDir != nil {
-			cfg.ExportDir = expandHomePath(*patch.ExportDir)
+			exp := expandHomePath(*patch.ExportDir)
+			if exp != "" {
+				if gittransport.HasControlChars(exp) || gittransport.IsUNCPath(exp) {
+					return fmt.Errorf("export_dir 不能包含控制字符或 UNC 网络路径")
+				}
+			}
+			cfg.ExportDir = exp
 		}
 		if patch.AutoOpenExport != nil {
 			v := *patch.AutoOpenExport

@@ -5,13 +5,13 @@ import (
 	"sort"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/render"
-	"grscan/internal/scope"
-	"grscan/internal/search"
-	"grscan/internal/service"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/search"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 type repoViewDTO struct {

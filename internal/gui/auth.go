@@ -64,6 +64,15 @@ func (a *authGuard) validToken(cand string) bool {
 	return subtle.ConstantTimeCompare([]byte(cand), []byte(a.token)) == 1
 }
 
+// applySecurityHeaders 为所有本地 Web GUI 响应注入标准浏览器防攻击头。
+func applySecurityHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+}
+
 // isLocalHost 拒绝非本机 Host 头，防止 DNS Rebinding 攻击。
 func isLocalHost(host string) bool {
 	h := host
@@ -74,7 +83,7 @@ func isLocalHost(host string) bool {
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
-// isAllowedOrigin 校验写请求的 Origin / Referer，防止本机其他网页跨站调用。
+// isAllowedOrigin 严格校验同源 Origin（含端口完全一致），阻止本机其他端口或外部站点跨站调用。
 func isAllowedOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin != "" {
@@ -82,19 +91,31 @@ func isAllowedOrigin(r *http.Request) bool {
 		if err != nil {
 			return false
 		}
-		return (u.Scheme == "http" || u.Scheme == "https") && isLocalHost(u.Host)
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return false
+		}
+		if !isLocalHost(u.Host) {
+			return false
+		}
+		if r.Host != "" && !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
 	}
 	return true
 }
 
+// isAllowedFetchSite 拒绝浏览器标记为跨站/同站异源的请求（仅放行空值、same-origin、none）。
+func isAllowedFetchSite(r *http.Request) bool {
+	site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	return site == "" || site == "same-origin" || site == "none"
+}
+
+// hasValidSession 仅允许请求头 X-IGIT-Token 或 HttpOnly SameSite=Strict Cookie 鉴权，API 路由禁用 ?token= 查询串。
 func (a *authGuard) hasValidSession(r *http.Request) bool {
 	if h := strings.TrimSpace(r.Header.Get(tokenHeaderName)); a.validToken(h) {
 		return true
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil && a.validToken(c.Value) {
-		return true
-	}
-	if q := strings.TrimSpace(r.URL.Query().Get("token")); a.validToken(q) {
 		return true
 	}
 	return false
@@ -107,6 +128,8 @@ func (a *authGuard) handleEntryToken(w http.ResponseWriter, r *http.Request) boo
 	if rawTok == "" {
 		return false
 	}
+	applySecurityHeaders(w)
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.validToken(rawTok) {
 		http.Error(w, "invalid session token", http.StatusForbidden)
 		return true
@@ -132,15 +155,18 @@ func (a *authGuard) handleEntryToken(w http.ResponseWriter, r *http.Request) boo
 
 func (a *authGuard) protectAPI(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		applySecurityHeaders(w)
 		if !isLocalHost(r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-			if !isAllowedOrigin(r) {
-				http.Error(w, "forbidden origin", http.StatusForbidden)
-				return
-			}
+		if r.Method == http.MethodOptions {
+			http.Error(w, "forbidden preflight", http.StatusForbidden)
+			return
+		}
+		if !isAllowedFetchSite(r) || !isAllowedOrigin(r) {
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
 		}
 		if !a.hasValidSession(r) {
 			writeJSONError(w, http.StatusUnauthorized, "未授权会话，请通过 igit gui 重新打开")

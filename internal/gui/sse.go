@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"grscan/internal/service"
+	"github.com/leobert-lan/igit/internal/service"
 )
 
 type sseHub struct {

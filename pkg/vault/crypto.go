@@ -1,4 +1,4 @@
-package security
+package vault
 
 import (
 	"crypto/aes"
@@ -13,6 +13,7 @@ import (
 	"runtime"
 )
 
+// 与 igit 历史版本完全一致的盐值，确保既有密文零迁移直接互通。
 const appSecretSalt = "igit-credential-vault-salt-v1"
 
 func deriveKeyWithMachID(machID string) []byte {
@@ -67,7 +68,7 @@ func openBytes(key, data []byte) ([]byte, error) {
 	return plain, nil
 }
 
-// Encrypt 使用 AES-256-GCM 与本机派生密钥加密明文字符串，返回 base64 编码的密文。
+// Encrypt 使用 AES-256-GCM 与本机派生密钥加密明文字符串，返回 base64 编码的旧版兼容密文。
 func Encrypt(plaintext string) (string, error) {
 	if plaintext == "" {
 		return "", nil
@@ -79,7 +80,7 @@ func Encrypt(plaintext string) (string, error) {
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-// Decrypt 使用 AES-256-GCM 与本机派生密钥解密 base64 编码的密文。
+// Decrypt 使用 AES-256-GCM 与本机派生密钥解密 base64 编码的旧版兼容密文。
 func Decrypt(ciphertextB64 string) (string, error) {
 	if ciphertextB64 == "" {
 		return "", nil
@@ -99,4 +100,14 @@ func Decrypt(ciphertextB64 string) (string, error) {
 		}
 	}
 	return "", err
+}
+
+// EncryptLegacy 是 Encrypt 的语义别名，明确标识用于兼容旧版 HostTokens/RepoTokens 密文。
+func EncryptLegacy(plaintext string) (string, error) {
+	return Encrypt(plaintext)
+}
+
+// DecryptLegacy 是 Decrypt 的语义别名，明确标识用于解密旧版无 v1: 前缀的本机绑定密文。
+func DecryptLegacy(ciphertextB64 string) (string, error) {
+	return Decrypt(ciphertextB64)
 }

@@ -1,6 +1,6 @@
 //go:build !windows && !darwin
 
-package security
+package vault
 
 import (
 	"os"

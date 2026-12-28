@@ -1,4 +1,4 @@
-package security
+package vault
 
 import (
 	"crypto/pbkdf2"
@@ -75,7 +75,7 @@ func (h *VaultHeader) IsProtected() bool {
 	return h.Mode == VaultModeProtected
 }
 
-// VaultStatus 是返回给 REPL / GUI 的只读状态快照。
+// VaultStatus 是返回给调用方的只读状态快照。
 type VaultStatus struct {
 	Initialized      bool      `json:"initialized"`
 	Protected        bool      `json:"protected"`
@@ -137,7 +137,7 @@ func (u MachineUnlocker) Unlock(hdr *VaultHeader) ([]byte, error) {
 	return dek, nil
 }
 
-// VaultSession 维护当前进程内的 DEK 解锁会话（纯内存，不落盘）。
+// VaultSession 维护当前进程内的 DEK 解锁会话（纯内存，并发安全，不落盘）。
 type VaultSession struct {
 	mu         sync.RWMutex
 	dek        []byte
@@ -165,7 +165,7 @@ func normalizeAutoLock(min int) int {
 	return min
 }
 
-// Status 返回保险库当前实时状态；若处于 unprotected 模式且已初始化，会自动视为已解锁。
+// Status 返回保险库当前实时状态；若处于 unprotected 模式且已初始化，会自动尝试本机解封。
 func (s *VaultSession) Status(hdr *VaultHeader) VaultStatus {
 	if !hdr.IsInitialized() {
 		return VaultStatus{
@@ -178,7 +178,6 @@ func (s *VaultSession) Status(hdr *VaultHeader) VaultStatus {
 	}
 	autoLock := normalizeAutoLock(hdr.AutoLockMinutes)
 	if !hdr.IsProtected() {
-		// 未开启保护时尝试静默确认本机解封可用
 		unlocked := s.EnsureUnlocked(hdr) == nil
 		return VaultStatus{
 			Initialized:     true,
@@ -480,7 +479,7 @@ func (s *VaultSession) OpenSecret(hdr *VaultHeader, ciphertext string) (string, 
 		return "", nil
 	}
 	if !IsVaultCiphertext(ciphertext) {
-		return Decrypt(ciphertext)
+		return DecryptLegacy(ciphertext)
 	}
 	dek, err := s.getDEK(hdr)
 	if err != nil {

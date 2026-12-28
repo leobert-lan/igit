@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"grscan/internal/scope"
-	"grscan/internal/search"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/search"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 type grepCLIOptions struct {

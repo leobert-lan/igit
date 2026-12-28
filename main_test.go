@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/scope"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/scope"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // completed 还原 Tab 会补出什么：已输入的部分 + readline 返回的剩余。
@@ -109,8 +109,8 @@ func TestCompleteFilePathReadsDisk(t *testing.T) {
 func TestRequireDirArgUsesScopeBase(t *testing.T) {
 	st := &state.State{}
 	for _, p := range []string{
-		`D:\repos\ryxl_rd\algorithm\a.git`,
-		`D:\repos\ryxl_rd\algorithm\b.git`,
+		`D:\repos\team_rd\algorithm\a.git`,
+		`D:\repos\team_rd\algorithm\b.git`,
 		`D:\repos\other\c.git`,
 	} {
 		st.Repos = append(st.Repos, &state.Repo{
@@ -125,11 +125,11 @@ func TestRequireDirArgUsesScopeBase(t *testing.T) {
 	}
 	ctx := &appCtx{state: st, res: res}
 
-	got, ok := requireDirArg(ctx, parseArgs([]string{"ryxl_rd"}), "hide")
+	got, ok := requireDirArg(ctx, parseArgs([]string{"team_rd"}), "hide")
 	if !ok {
 		t.Fatal("解析失败")
 	}
-	if want := filepath.Join(`D:\repos`, "ryxl_rd"); got != want {
+	if want := filepath.Join(`D:\repos`, "team_rd"); got != want {
 		t.Fatalf("应解析成 %s，实际 %s", want, got)
 	}
 }
@@ -164,7 +164,7 @@ func TestRequireDirArgFallsBackToCWD(t *testing.T) {
 // 盖住 0 个仓库的规则不许落盘：静默写一条永远不生效的规则比报错危险
 func TestGuardEmptyRuleRejects(t *testing.T) {
 	st := &state.State{Repos: []*state.Repo{
-		{ID: util.NormalizePath(`D:\repos\ryxl_rd\algorithm\a.git`), Path: `D:\repos\ryxl_rd\algorithm\a.git`, Name: "a", Kind: "repo"},
+		{ID: util.NormalizePath(`D:\repos\team_rd\algorithm\a.git`), Path: `D:\repos\team_rd\algorithm\a.git`, Name: "a", Kind: "repo"},
 	}}
 	res, err := scope.Resolve(scope.Scope{Source: scope.SourceRoot}, st)
 	if err != nil {
@@ -173,11 +173,11 @@ func TestGuardEmptyRuleRejects(t *testing.T) {
 	ctx := &appCtx{state: st, res: res}
 
 	// 打字打错：repos 下没有 algoritm 这一层
-	if guardEmptyRule(ctx, filepath.Join(`D:\repos`, "ryxl_rd", "algoritm"), "hide") {
+	if guardEmptyRule(ctx, filepath.Join(`D:\repos`, "team_rd", "algoritm"), "hide") {
 		t.Fatal("盖住 0 个仓库却放行了")
 	}
 	// 真的有仓库的那条要放行
-	if !guardEmptyRule(ctx, `D:\repos\ryxl_rd`, "hide") {
+	if !guardEmptyRule(ctx, `D:\repos\team_rd`, "hide") {
 		t.Fatal("盖住 1 个仓库却被拦下")
 	}
 }
@@ -848,7 +848,7 @@ func TestCmdLsDisplaysGroupAndTags(t *testing.T) {
 	p4 := filepath.Join(tmpDir, "DSP_learning")
 
 	st.Repos = append(st.Repos,
-		&state.Repo{ID: util.NormalizePath(p1), Path: p1, Name: "AgyArchiveHelper", Branch: "master", Group: "leobert", Tags: []string{"backup", "helper"}, Kind: "repo"},
+		&state.Repo{ID: util.NormalizePath(p1), Path: p1, Name: "AgyArchiveHelper", Branch: "master", Group: "alice", Tags: []string{"backup", "helper"}, Kind: "repo"},
 		&state.Repo{ID: util.NormalizePath(p2), Path: p2, Name: "GitSyncer", Branch: "master", Dirty: true, Group: "job", Tags: []string{"sync"}, Kind: "repo"},
 		&state.Repo{ID: util.NormalizePath(p3), Path: p3, Name: "PinsLogParser", Branch: "master", Ahead: 2, Group: "study", Kind: "repo"},
 		&state.Repo{ID: util.NormalizePath(p4), Path: p4, Name: "DSP_learning", Branch: "master", Tags: []string{"dsp"}, Kind: "repo"},

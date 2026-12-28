@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"grscan/internal/gitinfo"
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 type Options struct {

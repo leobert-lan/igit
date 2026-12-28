@@ -1,4 +1,4 @@
-package security
+package vault
 
 import (
 	"os"

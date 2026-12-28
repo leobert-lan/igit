@@ -8,14 +8,12 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"grscan/internal/config"
 )
 
 // GiteeDriver 实现 Gitee 私人令牌平台驱动。
 type GiteeDriver struct{}
 
-func (d *GiteeDriver) Type() config.ProviderType { return config.ProviderGitee }
+func (d *GiteeDriver) Type() ProviderType { return ProviderGitee }
 
 func (d *GiteeDriver) TokenGuide(baseURL string) TokenGuide {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -30,7 +28,7 @@ func (d *GiteeDriver) TokenGuide(baseURL string) TokenGuide {
 	}
 }
 
-func (d *GiteeDriver) apiBase(profile config.ProviderProfile) string {
+func (d *GiteeDriver) apiBase(profile ProviderProfile) string {
 	base := strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
 	if base == "" {
 		base = "https://gitee.com"
@@ -41,7 +39,7 @@ func (d *GiteeDriver) apiBase(profile config.ProviderProfile) string {
 	return base + "/api/v5"
 }
 
-func (d *GiteeDriver) webBase(profile config.ProviderProfile) string {
+func (d *GiteeDriver) webBase(profile ProviderProfile) string {
 	base := strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
 	if base == "" {
 		return "https://gitee.com"
@@ -49,7 +47,7 @@ func (d *GiteeDriver) webBase(profile config.ProviderProfile) string {
 	return strings.TrimSuffix(base, "/api/v5")
 }
 
-func (d *GiteeDriver) Verify(ctx context.Context, profile config.ProviderProfile, token string) (*VerifyResult, error) {
+func (d *GiteeDriver) Verify(ctx context.Context, profile ProviderProfile, token string) (*VerifyResult, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return &VerifyResult{OK: false, Message: "未配置 Gitee 私人令牌"}, fmt.Errorf("未配置 Gitee 私人令牌")
@@ -57,6 +55,7 @@ func (d *GiteeDriver) Verify(ctx context.Context, profile config.ProviderProfile
 	apiURL := fmt.Sprintf("%s/user?access_token=%s", d.apiBase(profile), url.QueryEscape(token))
 	code, _, body, err := doJSON(ctx, http.MethodGet, apiURL, nil, nil, 8*time.Second)
 	if err != nil {
+		err = sanitizeOutboundError(err, token, url.QueryEscape(token))
 		return &VerifyResult{OK: false, Message: fmt.Sprintf("连接 Gitee API 失败: %v", err)}, err
 	}
 	if code == http.StatusUnauthorized || code == http.StatusForbidden {
@@ -81,7 +80,7 @@ func (d *GiteeDriver) Verify(ctx context.Context, profile config.ProviderProfile
 	}, nil
 }
 
-func (d *GiteeDriver) ListOwners(ctx context.Context, profile config.ProviderProfile, token string) ([]OwnerOption, error) {
+func (d *GiteeDriver) ListOwners(ctx context.Context, profile ProviderProfile, token string) ([]OwnerOption, error) {
 	var out []OwnerOption
 	seen := map[string]bool{}
 	add := func(name, kind, label string) {
@@ -124,7 +123,7 @@ func (d *GiteeDriver) ListOwners(ctx context.Context, profile config.ProviderPro
 	return out, nil
 }
 
-func (d *GiteeDriver) CheckRepo(ctx context.Context, profile config.ProviderProfile, token string, req CreateRepoRequest) (*RemoteRepoCheck, error) {
+func (d *GiteeDriver) CheckRepo(ctx context.Context, profile ProviderProfile, token string, req CreateRepoRequest) (*RemoteRepoCheck, error) {
 	owner := strings.TrimSpace(req.Owner)
 	if owner == "" {
 		owner = strings.TrimSpace(profile.DefaultOwner)
@@ -140,7 +139,7 @@ func (d *GiteeDriver) CheckRepo(ctx context.Context, profile config.ProviderProf
 		d.apiBase(profile), url.PathEscape(owner), url.PathEscape(repoName), url.QueryEscape(strings.TrimSpace(token)))
 	code, _, body, err := doJSON(ctx, http.MethodGet, checkURL, nil, nil, 8*time.Second)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeOutboundError(err, token, url.QueryEscape(token))
 	}
 	switch code {
 	case http.StatusOK:
@@ -170,7 +169,7 @@ func (d *GiteeDriver) CheckRepo(ctx context.Context, profile config.ProviderProf
 	}
 }
 
-func (d *GiteeDriver) CreateRepo(ctx context.Context, profile config.ProviderProfile, token string, req CreateRepoRequest) (*CreatedRepo, error) {
+func (d *GiteeDriver) CreateRepo(ctx context.Context, profile ProviderProfile, token string, req CreateRepoRequest) (*CreatedRepo, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, fmt.Errorf("未配置 Gitee 私人令牌")
@@ -207,7 +206,7 @@ func (d *GiteeDriver) CreateRepo(ctx context.Context, profile config.ProviderPro
 	}
 	code, _, body, err := doJSON(ctx, http.MethodPost, createURL, nil, payload, 15*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("创建 Gitee 仓库请求失败: %w", err)
+		return nil, fmt.Errorf("创建 Gitee 仓库请求失败: %w", sanitizeOutboundError(err, token, url.QueryEscape(token)))
 	}
 	if code == http.StatusCreated || code == http.StatusOK {
 		var resp struct {
@@ -264,7 +263,7 @@ func (d *GiteeDriver) CreateRepo(ctx context.Context, profile config.ProviderPro
 	return nil, fmt.Errorf("创建 Gitee 仓库失败 (HTTP %d): %s", code, snippet(body))
 }
 
-func (d *GiteeDriver) BuildRemoteURL(profile config.ProviderProfile, req CreateRepoRequest) string {
+func (d *GiteeDriver) BuildRemoteURL(profile ProviderProfile, req CreateRepoRequest) string {
 	owner := strings.TrimSpace(req.Owner)
 	if owner == "" {
 		owner = strings.TrimSpace(profile.DefaultOwner)
@@ -273,22 +272,38 @@ func (d *GiteeDriver) BuildRemoteURL(profile config.ProviderProfile, req CreateR
 		owner = strings.TrimSpace(profile.Username)
 	}
 	repoName := sanitizeRepoSlug(req.Name)
-	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
+	rp := repoName + ".git"
+	if owner != "" {
+		rp = owner + "/" + rp
+	}
+	u, _ := d.ResolveManifestURL(profile, rp, req.Protocol)
+	return u
+}
+
+func (d *GiteeDriver) ResolveManifestURL(profile ProviderProfile, remotePath, protocol string) (string, error) {
+	norm := NormalizeRemotePath(remotePath)
+	if norm == "" {
+		return "", fmt.Errorf("Gitee remotePath 不能为空")
+	}
+	proto := strings.ToLower(strings.TrimSpace(protocol))
 	if proto == "" {
 		proto = profile.ResolvedProtocol()
 	}
 	base := d.webBase(profile)
 	if proto == "ssh" {
-		host := "gitee.com"
-		if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
-			host = u.Hostname()
+		host := strings.TrimSpace(profile.SSHHost)
+		if host == "" {
+			host = "gitee.com"
+			if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
+				host = u.Hostname()
+			}
 		}
-		return fmt.Sprintf("git@%s:%s/%s.git", host, owner, repoName)
+		return formatSSHURL(profile.ResolvedSSHUser(), host, profile.SSHPort, norm), nil
 	}
-	return fmt.Sprintf("%s/%s/%s.git", base, owner, repoName)
+	return base + "/" + norm, nil
 }
 
-func (d *GiteeDriver) BuildPushGitConfigs(_ config.ProviderProfile, _ string, _ *AndroidMetaHeaders) ([]string, map[string]string, []string) {
+func (d *GiteeDriver) BuildPushGitConfigs(_ ProviderProfile, _ string, _ *AndroidMeta) ([]string, map[string]string, []string) {
 	return nil, nil, nil
 }
 

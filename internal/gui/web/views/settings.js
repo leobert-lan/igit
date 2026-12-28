@@ -374,9 +374,9 @@ function defaultPreset(type) {
     case 'gitee':
       return { id: 'gitee', name: 'Gitee', type: 'gitee', base_url: 'https://gitee.com', default_remote_name: 'gitee', protocol: 'https', git_auth_mode: 'auto', default_private: true, syncer_meta_enabled: false };
     case 'gitea':
-      return { id: 'gitea', name: 'Jetson Gitea', type: 'gitea', base_url: 'http://192.168.0.119/gitea', default_remote_name: 'gitea', protocol: 'https', git_auth_mode: 'auto', default_private: true, auto_create_org: true, bypass_proxy: true, allow_insecure_ssl: false, syncer_meta_enabled: false };
+      return { id: 'gitea', name: '自托管 Gitea', type: 'gitea', base_url: '', default_remote_name: 'gitea', protocol: 'https', git_auth_mode: 'auto', default_private: true, auto_create_org: true, bypass_proxy: true, allow_insecure_ssl: false, syncer_meta_enabled: false };
     case 'androidgit':
-      return { id: 'android', name: 'AndroidGit', type: 'androidgit', base_url: 'http://192.168.1.100:8080', username: 'admin', default_remote_name: 'android', protocol: 'https', git_auth_mode: 'auto', default_private: true, bypass_proxy: true, allow_insecure_ssl: false, syncer_meta_enabled: true };
+      return { id: 'android', name: 'AndroidGit', type: 'androidgit', base_url: '', username: 'admin', default_remote_name: 'android', protocol: 'https', git_auth_mode: 'auto', default_private: true, bypass_proxy: true, allow_insecure_ssl: false, syncer_meta_enabled: true };
     default:
       return { id: type, name: type, type, base_url: '', protocol: 'https', git_auth_mode: 'auto', default_private: true };
   }
@@ -698,7 +698,7 @@ function renderProviderEditor(body, editState, guides, actions) {
 
       <label class="field-label">
         <span>服务地址</span>
-        <input id="peUrl" class="field-input mono" value="${escapeHtml(d.base_url || '')}" placeholder="${isAndroid ? 'http://192.168.1.100:8080' : isGitea ? 'http://192.168.0.119/gitea' : 'https://github.com'}" />
+        <input id="peUrl" class="field-input mono" value="${escapeHtml(d.base_url || '')}" placeholder="${isAndroid ? 'http://192.0.2.20:8080' : isGitea ? 'http://192.0.2.10/gitea' : 'https://github.com'}" />
       </label>
 
       ${isGitea ? `

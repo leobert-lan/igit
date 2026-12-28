@@ -26,9 +26,9 @@ func TestParseRemoteURL(t *testing.T) {
 			isHTTPS: true,
 		},
 		{
-			url:     "http://bob@192.168.1.100:8080/scm/test.git",
+			url:     "http://bob@192.0.2.20:8080/scm/test.git",
 			user:    "bob",
-			host:    "192.168.1.100",
+			host:    "192.0.2.20",
 			isHTTPS: true,
 		},
 		{

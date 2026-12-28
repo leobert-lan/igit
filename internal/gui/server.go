@@ -16,7 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"grscan/internal/service"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
 //go:embed web web/views web/components
@@ -111,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	fileServer := http.FileServer(http.FS(sub))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		applySecurityHeaders(w)
 		if !isLocalHost(r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
@@ -175,32 +177,40 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return retErr
 }
 
-// OpenBrowser 跨平台唤起系统默认浏览器打开指定本地链接。
+// OpenBrowser 跨平台唤起系统默认浏览器打开指定链接（仅允许 http:// 与 https:// 协议）。
 func OpenBrowser(rawURL string) error {
+	cleanURL, err := gittransport.ValidateExternalURL(rawURL)
+	if err != nil {
+		return err
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", cleanURL)
 	case "darwin":
-		cmd = exec.Command("open", rawURL)
+		cmd = exec.Command("open", cleanURL)
 	default:
-		cmd = exec.Command("xdg-open", rawURL)
+		cmd = exec.Command("xdg-open", cleanURL)
 	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	return cmd.Start()
 }
 
-// OpenDirInExplorer 跨平台在系统文件管理器中打开目录。
+// OpenDirInExplorer 跨平台在系统文件管理器中打开本地目录（拒绝 UNC 与非法路径）。
 func OpenDirInExplorer(path string) error {
+	cleanPath, err := gittransport.ValidateLocalDirPath(path)
+	if err != nil {
+		return err
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("explorer", path)
+		cmd = exec.Command("explorer", cleanPath)
 	case "darwin":
-		cmd = exec.Command("open", path)
+		cmd = exec.Command("open", cleanPath)
 	default:
-		cmd = exec.Command("xdg-open", path)
+		cmd = exec.Command("xdg-open", cleanPath)
 	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard

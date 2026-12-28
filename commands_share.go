@@ -8,14 +8,14 @@ import (
 	"strconv"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/gitinfo"
-	"grscan/internal/gui"
-	"grscan/internal/pick"
-	"grscan/internal/provider"
-	"grscan/internal/security"
-	"grscan/internal/service"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/gitinfo"
+	"github.com/leobert-lan/igit/internal/gui"
+	"github.com/leobert-lan/igit/internal/pick"
+	"github.com/leobert-lan/igit/internal/provider"
+	"github.com/leobert-lan/igit/internal/security"
+	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/state"
 
 	"github.com/chzyer/readline"
 )
@@ -629,7 +629,7 @@ func providerInteractive(ctx *appCtx) int {
 		printProviderList(list, vs)
 
 		items := []pick.MenuItem{
-			{Key: "+", Label: "[+] 新增 / 配置平台目标", Detail: "GitHub / Gitee / Jetson Gitea / AndroidGit"},
+			{Key: "+", Label: "[+] 新增 / 配置平台目标", Detail: "GitHub / Gitee / 自托管 Gitea / AndroidGit"},
 			{Key: "v", Label: "[🔐] 管理密钥保险库与保护开关", Detail: formatVaultStatusLine(vs)},
 		}
 		for i, p := range list {
@@ -726,7 +726,7 @@ func providerAddInteractive(ctx *appCtx, presetType config.ProviderType, editID 
 		items := []pick.MenuItem{
 			{Key: "1", Label: "GitHub", Detail: "[公网] Personal Access Token"},
 			{Key: "2", Label: "Gitee", Detail: "[公网] 私人令牌 (Private Token)"},
-			{Key: "3", Label: "Gitea (Jetson 独立实例)", Detail: "[私有] Access Token，支持自动建私有组织"},
+			{Key: "3", Label: "Gitea (自托管私有实例)", Detail: "[私有] Access Token，支持自动建私有组织"},
 			{Key: "4", Label: "AndroidGit (手机摆渡机)", Detail: "[摆渡] Basic Auth + X-Git-* 元数据 + syncer-meta"},
 			{Key: "0", Label: "[取消]"},
 		}
@@ -793,7 +793,7 @@ func providerAddInteractive(ctx *appCtx, presetType config.ProviderType, editID 
 		if defURL != "" {
 			promptMsg += fmt.Sprintf(" (回车默认 %s)", defURL)
 		} else if pType == config.ProviderGitea {
-			promptMsg += " (支持 Nginx 子路径，如 http://192.168.0.119/gitea)"
+			promptMsg += " (支持 Nginx 子路径，如 http://192.0.2.10/gitea)"
 		}
 		if v := readPrompt(ctx, promptMsg+": "); v != "" {
 			baseURL = v
@@ -888,7 +888,7 @@ func providerAddInteractive(ctx *appCtx, presetType config.ProviderType, editID 
 
 	ownerPrompt := "默认归属组织/命名空间 (可留空用个人账号"
 	if pType == config.ProviderAndroidGit {
-		ownerPrompt = "默认目标组织 TargetOrg (供手机推送 Jetson Gitea，留空按分组自动归类"
+		ownerPrompt = "默认目标组织 TargetOrg (供手机推送自托管 Gitea，留空按分组自动归类"
 	}
 	if defOwner != "" {
 		ownerPrompt += "，回车默认 " + defOwner
@@ -1291,7 +1291,7 @@ func fillShareInteractive(ctx *appCtx, plan *service.SharePlan, req *service.Sha
 		ownerItems = append(ownerItems, pick.MenuItem{Key: "c", Label: "[手动输入自定义名称]"})
 		title := "请选择归属空间/组织:"
 		if plan.Profile.Type == config.ProviderAndroidGit {
-			title = "请选择 AndroidGit 目标组织 (TargetOrg，供手机推送 Jetson Gitea):"
+			title = "请选择 AndroidGit 目标组织 (TargetOrg，供手机推送自托管 Gitea):"
 		}
 		chosen, cancelled := selectMenu(ctx, "\n"+title, "请选择: ", ownerItems)
 		if cancelled || chosen == nil {

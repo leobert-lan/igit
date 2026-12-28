@@ -3,222 +3,49 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
-	"grscan/internal/security"
+	"github.com/leobert-lan/igit/internal/security"
+	pubprovider "github.com/leobert-lan/igit/pkg/provider"
+	"github.com/leobert-lan/igit/pkg/vault"
 )
 
 const CurrentVersion = 1
 
-// ProviderType 标识支持的发布/同步平台驱动类型。
-type ProviderType string
-
-const (
-	ProviderGitHub     ProviderType = "github"
-	ProviderGitee      ProviderType = "gitee"
-	ProviderGitea      ProviderType = "gitea"
-	ProviderAndroidGit ProviderType = "androidgit"
+// ProviderType / TrustZone / ProviderProfile 与 pkg/provider 共享完全一致的类型定义，确保跨项目零拷贝复用。
+type (
+	ProviderType    = pubprovider.ProviderType
+	TrustZone       = pubprovider.TrustZone
+	ProviderProfile = pubprovider.ProviderProfile
 )
 
-// TrustZone 标识平台的安全隔离区域，用于公网防误推校验。
-type TrustZone string
-
 const (
-	ZonePublicCloud TrustZone = "public_cloud"
-	ZonePrivate     TrustZone = "private"
-	ZoneRelay       TrustZone = "relay"
+	ProviderGitHub     = pubprovider.ProviderGitHub
+	ProviderGitee      = pubprovider.ProviderGitee
+	ProviderGitea      = pubprovider.ProviderGitea
+	ProviderAndroidGit = pubprovider.ProviderAndroidGit
+
+	ZonePublicCloud = pubprovider.ZonePublicCloud
+	ZonePrivate     = pubprovider.ZonePrivate
+	ZoneRelay       = pubprovider.ZoneRelay
+
+	GitAuthModeAuto = pubprovider.GitAuthModeAuto
+	GitAuthModePAT  = pubprovider.GitAuthModePAT
+	GitAuthModeSSH  = pubprovider.GitAuthModeSSH
 )
 
-// GitAuthMode 控制 Git 推拉时的协议/凭据选用偏好。
-const (
-	GitAuthModeAuto = "auto" // 跟随远端 URL 协议
-	GitAuthModePAT  = "pat"  // 优先使用 PAT（SSH 远端临时走 HTTPS+PAT，不改 .git/config）
-	GitAuthModeSSH  = "ssh"  // 优先使用 SSH（HTTPS 远端临时走 SSH，不改 .git/config）
-)
-
-// NormalizeGitAuthMode 规范化 Git 推拉偏好值；无效值返回空串。
-func NormalizeGitAuthMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case GitAuthModeAuto:
-		return GitAuthModeAuto
-	case GitAuthModePAT:
-		return GitAuthModePAT
-	case GitAuthModeSSH:
-		return GitAuthModeSSH
-	default:
-		return ""
-	}
-}
-
-// ProviderProfile 描述一个已配置的发布/托管目标（GitHub / Gitee / 自托管 Gitea / AndroidGit）。
-type ProviderProfile struct {
-	ID                string            `json:"id"`
-	Name              string            `json:"name"`
-	Type              ProviderType      `json:"type"`
-	Zone              TrustZone         `json:"zone"`
-	BaseURL           string            `json:"base_url"`
-	Username          string            `json:"username,omitempty"`
-	DefaultOwner      string            `json:"default_owner,omitempty"`
-	DefaultRemoteName string            `json:"default_remote_name,omitempty"`
-	Protocol          string            `json:"protocol,omitempty"`      // "https" | "ssh"（建仓默认协议）
-	GitAuthMode       string            `json:"git_auth_mode,omitempty"` // ""|"auto" | "pat" | "ssh"（日常推拉方式偏好）
-	DefaultPrivate    *bool             `json:"default_private,omitempty"`
-	EncryptedToken    string            `json:"encrypted_token,omitempty"`
-	AutoCreateOrg     *bool             `json:"auto_create_org,omitempty"`
-	SyncerMetaEnabled *bool             `json:"syncer_meta_enabled,omitempty"`
-	EncryptedMetaKey  string            `json:"encrypted_meta_key,omitempty"`
-	MaskRules         map[string]string `json:"mask_rules,omitempty"`
-	BypassProxy       *bool             `json:"bypass_proxy,omitempty"`
-	AllowInsecureSSL  bool              `json:"allow_insecure_ssl,omitempty"`
-}
-
-func DefaultZoneForType(t ProviderType) TrustZone {
-	switch t {
-	case ProviderGitHub, ProviderGitee:
-		return ZonePublicCloud
-	case ProviderGitea:
-		return ZonePrivate
-	case ProviderAndroidGit:
-		return ZoneRelay
-	default:
-		return ZonePrivate
-	}
-}
-
-func DefaultBaseURLForType(t ProviderType) string {
-	switch t {
-	case ProviderGitHub:
-		return "https://github.com"
-	case ProviderGitee:
-		return "https://gitee.com"
-	case ProviderGitea:
-		return ""
-	case ProviderAndroidGit:
-		return "http://192.168.1.100:8080"
-	default:
-		return ""
-	}
-}
-
-func DefaultRemoteNameForType(t ProviderType) string {
-	switch t {
-	case ProviderGitHub:
-		return "github"
-	case ProviderGitee:
-		return "gitee"
-	case ProviderGitea:
-		return "gitea"
-	case ProviderAndroidGit:
-		return "android"
-	default:
-		return "origin"
-	}
-}
-
-func DefaultDisplayNameForType(t ProviderType) string {
-	switch t {
-	case ProviderGitHub:
-		return "GitHub"
-	case ProviderGitee:
-		return "Gitee"
-	case ProviderGitea:
-		return "Gitea"
-	case ProviderAndroidGit:
-		return "AndroidGit"
-	default:
-		return string(t)
-	}
-}
-
-func (p ProviderProfile) ShouldDefaultPrivate() bool {
-	if p.DefaultPrivate == nil {
-		return true
-	}
-	return *p.DefaultPrivate
-}
-
-func (p ProviderProfile) ShouldAutoCreateOrg() bool {
-	if p.AutoCreateOrg == nil {
-		return p.Type == ProviderGitea
-	}
-	return *p.AutoCreateOrg
-}
-
-func (p ProviderProfile) ShouldSyncerMeta() bool {
-	if p.SyncerMetaEnabled == nil {
-		return p.Type == ProviderAndroidGit
-	}
-	return *p.SyncerMetaEnabled
-}
-
-func (p ProviderProfile) ShouldBypassProxy() bool {
-	if p.BypassProxy != nil {
-		return *p.BypassProxy
-	}
-	return p.Zone != ZonePublicCloud && p.Type != ProviderGitHub && p.Type != ProviderGitee
-}
-
-func (p ProviderProfile) ResolvedRemoteName() string {
-	if s := strings.TrimSpace(p.DefaultRemoteName); s != "" {
-		return s
-	}
-	return DefaultRemoteNameForType(p.Type)
-}
-
-func (p ProviderProfile) ResolvedProtocol() string {
-	if strings.EqualFold(strings.TrimSpace(p.Protocol), "ssh") && p.Type != ProviderAndroidGit {
-		return "ssh"
-	}
-	return "https"
-}
-
-func (p ProviderProfile) ResolvedGitAuthMode() string {
-	if p.Type == ProviderAndroidGit {
-		return GitAuthModeAuto
-	}
-	m := NormalizeGitAuthMode(p.GitAuthMode)
-	if m == "" {
-		return GitAuthModeAuto
-	}
-	return m
-}
-
+func NormalizeGitAuthMode(raw string) string              { return pubprovider.NormalizeGitAuthMode(raw) }
+func DefaultZoneForType(t ProviderType) TrustZone         { return pubprovider.DefaultZoneForType(t) }
+func DefaultBaseURLForType(t ProviderType) string         { return pubprovider.DefaultBaseURLForType(t) }
+func DefaultRemoteNameForType(t ProviderType) string      { return pubprovider.DefaultRemoteNameForType(t) }
+func DefaultDisplayNameForType(t ProviderType) string     { return pubprovider.DefaultDisplayNameForType(t) }
 func NormalizeProviderProfile(p ProviderProfile) ProviderProfile {
-	p.Type = ProviderType(strings.ToLower(strings.TrimSpace(string(p.Type))))
-	p.ID = strings.TrimSpace(p.ID)
-	if p.ID == "" {
-		p.ID = string(p.Type)
-	}
-	p.Name = strings.TrimSpace(p.Name)
-	if p.Name == "" {
-		p.Name = DefaultDisplayNameForType(p.Type)
-	}
-	if p.Zone == "" {
-		p.Zone = DefaultZoneForType(p.Type)
-	}
-	p.BaseURL = normalizeProviderBaseURL(p.Type, p.BaseURL)
-	if p.BaseURL == "" {
-		p.BaseURL = DefaultBaseURLForType(p.Type)
-	}
-	p.Username = strings.TrimSpace(p.Username)
-	p.DefaultOwner = strings.TrimSpace(p.DefaultOwner)
-	p.DefaultRemoteName = strings.TrimSpace(p.DefaultRemoteName)
-	if p.DefaultRemoteName == "" {
-		p.DefaultRemoteName = DefaultRemoteNameForType(p.Type)
-	}
-	p.Protocol = p.ResolvedProtocol()
-	mode := p.ResolvedGitAuthMode()
-	if mode == GitAuthModeAuto {
-		p.GitAuthMode = ""
-	} else {
-		p.GitAuthMode = mode
-	}
-	return p
+	return pubprovider.NormalizeProviderProfile(p)
 }
 
 // Config 是可手改的配置文件内容 ~/.igit/config.json
@@ -236,11 +63,9 @@ type Config struct {
 	// TigExe：tig 的完整路径。留空则从 PATH 里找。
 	TigExe string `json:"tig_exe"`
 	// TermCmd：拉起 tig 的终端命令模板，留空用系统默认方式。
-	// 占位符 {dir} = 仓库目录，{cmd} = 完整的 tig 命令行（路径已按需加引号）。
-	// 例：wt.exe -d "{dir}" {cmd}   或   wt.exe -w new -d "{dir}" {cmd}
 	TermCmd string `json:"term_cmd"`
 
-	// HostUsers：域名到默认 HTTPS 用户名的映射记忆（例如 gitlab.corp.com -> zhangsan）
+	// HostUsers：域名到默认 HTTPS 用户名的映射记忆
 	HostUsers map[string]string `json:"host_users,omitempty"`
 	// HostTokens：域名到加密 Token 的映射 (AES-GCM 加密)
 	HostTokens map[string]string `json:"host_tokens,omitempty"`
@@ -286,7 +111,6 @@ func (c *Config) ResolvedExportDir(home string) string {
 }
 
 // DefaultExcludeNames 默认跳过的噪音目录名（命中即不再下钻）。
-// 全部可配，改配置文件即可。
 var DefaultExcludeNames = []string{
 	"node_modules",
 	"vendor",
@@ -332,7 +156,6 @@ func defaultJobs() int {
 	return n
 }
 
-// guessRoots 收集一些常见的放代码的位置，只保留真实存在的。
 func guessRoots() []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -365,25 +188,7 @@ func ResolveHome(explicit string) string {
 	if explicit != "" {
 		return explicit
 	}
-	if v := strings.TrimSpace(os.Getenv("IGIT_HOME")); v != "" {
-		return v
-	}
-	if v := strings.TrimSpace(os.Getenv("GRSCAN_HOME")); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ".igit"
-	}
-	igitDir := filepath.Join(home, ".igit")
-	if _, err := os.Stat(igitDir); err == nil {
-		return igitDir
-	}
-	grscanDir := filepath.Join(home, ".grscan")
-	if _, err := os.Stat(grscanDir); err == nil {
-		return grscanDir
-	}
-	return igitDir
+	return pubprovider.ResolveDefaultHome()
 }
 
 func Paths(home string) (configPath, statePath string) {
@@ -440,24 +245,40 @@ func Load(configPath string) (*Config, error) {
 	return &c, nil
 }
 
-// Save 原子写入（先写临时文件再重命名），避免中断写出半截 JSON。
+// Save 原子写入（0700 目录 / 0600 文件 + Windows 保护型 NTFS DACL + PID 隔离临时文件），避免同机泄露与并发读锁冲突。
 func Save(configPath string, c *Config) error {
 	if c.Version == 0 {
 		c.Version = CurrentVersion
 	}
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+	dir := filepath.Dir(configPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	_ = vault.RestrictDirToCurrentUser(dir)
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	tmp := configPath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	tmp := fmt.Sprintf("%s.%d.tmp", configPath, os.Getpid())
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, configPath)
+	_ = vault.RestrictFileToCurrentUser(tmp)
+	var renameErr error
+	attempts := 1
+	if runtime.GOOS == "windows" {
+		attempts = 5
+	}
+	for i := 0; i < attempts; i++ {
+		if renameErr = os.Rename(tmp, configPath); renameErr == nil {
+			_ = vault.RestrictFileToCurrentUser(configPath)
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_ = os.Remove(tmp)
+	return renameErr
 }
 
 // AddRoot 往配置里追加一个扫描根（去重）。
@@ -498,7 +319,6 @@ func sameDir(a, b string) bool {
 	bb, _ := filepath.Abs(b)
 	return strings.EqualFold(filepath.Clean(aa), filepath.Clean(bb))
 }
-
 
 func (c *Config) GetHostToken(host string) string {
 	if c == nil || c.HostTokens == nil {
@@ -582,7 +402,6 @@ func remotePrefKey(repoID, remoteName string) string {
 	return fmt.Sprintf("%s#%s", repoID, strings.ToLower(strings.TrimSpace(remoteName)))
 }
 
-// GetRemoteAuthMode 返回仓库远端级的显式推拉方式覆盖（空串表示继承平台/默认）。
 func (c *Config) GetRemoteAuthMode(repoID, remoteName string) string {
 	if c == nil || c.RemoteAuthModes == nil {
 		return ""
@@ -590,7 +409,6 @@ func (c *Config) GetRemoteAuthMode(repoID, remoteName string) string {
 	return NormalizeGitAuthMode(c.RemoteAuthModes[remotePrefKey(repoID, remoteName)])
 }
 
-// SetRemoteAuthMode 设置或清除仓库远端级的推拉方式覆盖（空串表示清除覆盖、回到继承）。
 func (c *Config) SetRemoteAuthMode(repoID, remoteName, mode string) {
 	if c.RemoteAuthModes == nil {
 		c.RemoteAuthModes = map[string]string{}
@@ -604,7 +422,6 @@ func (c *Config) SetRemoteAuthMode(repoID, remoteName, mode string) {
 	c.RemoteAuthModes[k] = norm
 }
 
-// ResolveEffectiveAuthMode 解析远端最终生效的推拉方式偏好及来源（"remote" | "provider" | "default"）。
 func (c *Config) ResolveEffectiveAuthMode(repoID, remoteName string, prof *ProviderProfile) (mode, source string) {
 	if m := c.GetRemoteAuthMode(repoID, remoteName); m != "" {
 		return m, "remote"
@@ -617,7 +434,6 @@ func (c *Config) ResolveEffectiveAuthMode(repoID, remoteName string, prof *Provi
 	return GitAuthModeAuto, "default"
 }
 
-// GetSSHPassphraseCipher 读取指定私钥标识在保险库中的加密密文。
 func (c *Config) GetSSHPassphraseCipher(keyID string) string {
 	if c == nil || c.SSHPassphrases == nil {
 		return ""
@@ -629,7 +445,6 @@ func (c *Config) GetSSHPassphraseCipher(keyID string) string {
 	return strings.TrimSpace(c.SSHPassphrases[k])
 }
 
-// SetSSHPassphraseCipher 保存或删除指定私钥标识的加密密文（空串删除）。
 func (c *Config) SetSSHPassphraseCipher(keyID, cipher string) {
 	if c.SSHPassphrases == nil {
 		c.SSHPassphrases = map[string]string{}
@@ -646,7 +461,6 @@ func (c *Config) SetSSHPassphraseCipher(keyID, cipher string) {
 	c.SSHPassphrases[k] = cipher
 }
 
-// ListSavedSSHKeys 返回已持久化到保险库的 SSH 私钥标识列表（有序）。
 func (c *Config) ListSavedSSHKeys() []string {
 	if c == nil || len(c.SSHPassphrases) == 0 {
 		return nil
@@ -661,7 +475,6 @@ func (c *Config) ListSavedSSHKeys() []string {
 	return out
 }
 
-// GetSSHHostKey 读取指定域名最近关联的 SSH 私钥标识。
 func (c *Config) GetSSHHostKey(host string) string {
 	if c == nil || c.SSHHostKeys == nil {
 		return ""
@@ -673,7 +486,6 @@ func (c *Config) GetSSHHostKey(host string) string {
 	return security.NormalizeSSHKeyID(c.SSHHostKeys[h])
 }
 
-// SetSSHHostKey 记录指定域名关联的 SSH 私钥标识。
 func (c *Config) SetSSHHostKey(host, keyID string) {
 	if c.SSHHostKeys == nil {
 		c.SSHHostKeys = map[string]string{}
@@ -724,7 +536,6 @@ func (c *Config) FindProvider(query string) (*ProviderProfile, bool) {
 	return nil, false
 }
 
-// FindProvidersByType 返回指定平台类型的全部配置。
 func (c *Config) FindProvidersByType(t ProviderType) []ProviderProfile {
 	if c == nil {
 		return nil
@@ -738,7 +549,6 @@ func (c *Config) FindProvidersByType(t ProviderType) []ProviderProfile {
 	return out
 }
 
-// UpsertProvider 按 ID 新增或更新平台配置。
 func (c *Config) UpsertProvider(p ProviderProfile) {
 	p = NormalizeProviderProfile(p)
 	for i := range c.Providers {
@@ -750,7 +560,6 @@ func (c *Config) UpsertProvider(p ProviderProfile) {
 	c.Providers = append(c.Providers, p)
 }
 
-// DeleteProvider 按 ID 删除平台配置。
 func (c *Config) DeleteProvider(id string) bool {
 	if c == nil {
 		return false
@@ -768,174 +577,10 @@ func (c *Config) DeleteProvider(id string) bool {
 	return removed
 }
 
-func isDefaultSchemePort(scheme, port string) bool {
-	return (scheme == "http" && port == "80") || (scheme == "https" && port == "443")
-}
-
-func effectiveSchemePort(scheme, port string) string {
-	if port != "" {
-		return port
-	}
-	if scheme == "https" {
-		return "443"
-	}
-	return "80"
-}
-
-func normalizeProviderBaseURL(pType ProviderType, raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if !strings.Contains(s, "://") {
-		if pType == ProviderGitHub || pType == ProviderGitee {
-			s = "https://" + s
-		} else {
-			s = "http://" + s
-		}
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.Host == "" {
-		return strings.TrimRight(s, "/")
-	}
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	port := u.Port()
-	if isDefaultSchemePort(scheme, port) {
-		port = ""
-	}
-	hostPart := host
-	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-		hostPart = "[" + host + "]"
-	}
-	if port != "" {
-		hostPart += ":" + port
-	}
-	path := strings.TrimRight(u.Path, "/")
-	if pType == ProviderGitea && strings.HasSuffix(strings.ToLower(path), "/api/v1") {
-		path = strings.TrimRight(path[:len(path)-len("/api/v1")], "/")
-	}
-	return scheme + "://" + hostPart + path
-}
-
-type parsedRemoteCoord struct {
-	scheme  string // "http" | "https" | "ssh"
-	host    string
-	port    string
-	path    string // normalized with leading "/" when non-empty
-	isHTTPS bool
-}
-
-func parseRemoteCoord(raw string) (parsedRemoteCoord, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return parsedRemoteCoord{}, false
-	}
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil || u.Hostname() == "" {
-			return parsedRemoteCoord{}, false
-		}
-		sc := strings.ToLower(u.Scheme)
-		p := u.Path
-		if p != "" && !strings.HasPrefix(p, "/") {
-			p = "/" + p
-		}
-		return parsedRemoteCoord{
-			scheme:  sc,
-			host:    strings.ToLower(u.Hostname()),
-			port:    u.Port(),
-			path:    p,
-			isHTTPS: sc == "http" || sc == "https",
-		}, true
-	}
-	// SCP 风格 git@host:owner/repo.git
-	if strings.Contains(raw, "@") && strings.Contains(raw, ":") {
-		rest := raw[strings.Index(raw, "@")+1:]
-		if colon := strings.Index(rest, ":"); colon >= 0 {
-			h := strings.ToLower(strings.TrimSpace(rest[:colon]))
-			p := "/" + strings.TrimLeft(strings.TrimSpace(rest[colon+1:]), "/")
-			if h != "" {
-				return parsedRemoteCoord{
-					scheme:  "ssh",
-					host:    h,
-					path:    p,
-					isHTTPS: false,
-				}, true
-			}
-		}
-	}
-	return parsedRemoteCoord{}, false
-}
-
-func httpPortsMatch(rScheme, rPort, pScheme, pPort string) bool {
-	if rScheme == pScheme {
-		return effectiveSchemePort(rScheme, rPort) == effectiveSchemePort(pScheme, pPort)
-	}
-	rDef := rPort == "" || isDefaultSchemePort(rScheme, rPort)
-	pDef := pPort == "" || isDefaultSchemePort(pScheme, pPort)
-	return rDef && pDef
-}
-
-// MatchProviderForRemoteURL 按远端 URL 匹配对应的 ProviderProfile：
-// - HTTP(S)：校验 host、有效端口以及反向代理子路径前缀（如 /gitea/），同主机多服务互不误伤；
-// - SSH（SCP 或 ssh://host:2222/...）：按 host 匹配（兼容自定义 SSH 端口）。
+// MatchProviderForRemoteURL 按远端 URL 匹配对应的 ProviderProfile（统一委托给 pkg/provider）。
 func (c *Config) MatchProviderForRemoteURL(rawURL string) (*ProviderProfile, bool) {
 	if c == nil || len(c.Providers) == 0 {
 		return nil, false
 	}
-	rc, ok := parseRemoteCoord(rawURL)
-	if !ok || rc.host == "" {
-		return nil, false
-	}
-
-	var best *ProviderProfile
-	bestScore := -1
-
-	for _, rawP := range c.Providers {
-		p := NormalizeProviderProfile(rawP)
-		pc, pok := parseRemoteCoord(p.BaseURL)
-		if !pok || !strings.EqualFold(rc.host, pc.host) {
-			continue
-		}
-		if rc.isHTTPS {
-			if !httpPortsMatch(rc.scheme, rc.port, pc.scheme, pc.port) {
-				continue
-			}
-			pSuffix := strings.TrimRight(pc.path, "/")
-			if pSuffix != "" {
-				rPathLow := strings.ToLower(rc.path)
-				pPrefLow := strings.ToLower(pSuffix) + "/"
-				if !strings.HasPrefix(rPathLow, pPrefLow) && rPathLow != strings.ToLower(pSuffix) {
-					continue
-				}
-			}
-			// 更长的子路径前缀优先级更高（如 /gitea 优先于根路径 /）
-			score := 1000 + len(pSuffix)
-			if rc.scheme == pc.scheme && effectiveSchemePort(rc.scheme, rc.port) == effectiveSchemePort(pc.scheme, pc.port) {
-				score += 100
-			}
-			if score > bestScore {
-				cp := p
-				best = &cp
-				bestScore = score
-			}
-		} else {
-			// SSH 远端按 host 匹配（优先非 AndroidGit 托管平台）
-			score := 100
-			if p.Type != ProviderAndroidGit {
-				score += 50
-			}
-			if score > bestScore {
-				cp := p
-				best = &cp
-				bestScore = score
-			}
-		}
-	}
-
-	if best != nil {
-		return best, true
-	}
-	return nil, false
+	return pubprovider.MatchProviderForRemoteURL(c.Providers, rawURL)
 }

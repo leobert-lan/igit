@@ -13,8 +13,9 @@ import (
 	"runtime"
 	"strings"
 
-	"grscan/internal/config"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
 // View 决定 tig 打开时停在哪一屏。
@@ -86,20 +87,27 @@ func IsViewWord(s string) bool {
 	return false
 }
 
-// Exe 确定 tig 可执行文件：配置优先，其次 PATH。
-// 找不到时把怎么修说清楚 —— 这条命令人在面板里按一下就会碰到。
+// Exe 确定 tig 可执行文件：配置优先（经文件名白名单与防 UNC 校验），其次 PATH。
 func Exe(cfg *config.Config) (string, error) {
 	if cfg != nil {
 		if p := strings.TrimSpace(cfg.TigExe); p != "" {
-			if _, err := os.Stat(p); err != nil {
-				return "", fmt.Errorf("配置的 tig 路径不可用: %s", p)
+			clean, err := gittransport.ValidateTigExe(p)
+			if err != nil {
+				return "", fmt.Errorf("配置的 tig 路径不安全或不可用: %w", err)
 			}
-			return p, nil
+			if !strings.ContainsAny(clean, `/\`) {
+				resolved, lerr := exec.LookPath(clean)
+				if lerr != nil {
+					return "", fmt.Errorf("配置的 tig 路径不可用: %s", clean)
+				}
+				return resolved, nil
+			}
+			return clean, nil
 		}
 	}
 	p, err := exec.LookPath("tig")
 	if err != nil {
-		return "", fmt.Errorf("PATH 里没有 tig。装好后若不在 PATH，用 grscan config set tig-exe=<完整路径> 指一下")
+		return "", fmt.Errorf("PATH 里没有 tig。装好后若不在 PATH，用 igit config set tig-exe=<完整路径> 指一下")
 	}
 	return p, nil
 }
@@ -135,8 +143,11 @@ func Launch(cfg *config.Config, r *state.Repo, v View) (string, error) {
 	argv := Args(exe, dir, v)
 	var cmd *exec.Cmd
 	if tmpl := strings.TrimSpace(cfg.TermCmd); tmpl != "" {
-		line := strings.NewReplacer("{dir}", dir, "{cmd}", Line(argv)).Replace(tmpl)
-		cmd = shellLine(line)
+		bin, args, terr := gittransport.BuildTermCmdArgs(tmpl, dir, argv)
+		if terr != nil {
+			return "", fmt.Errorf("终端命令模板不安全或无效: %w", terr)
+		}
+		cmd = exec.Command(bin, args...)
 	} else {
 		cmd = defaultTerm(exe, dir, argv)
 	}
@@ -167,6 +178,20 @@ func msys2Terminal(exe string) string {
 // 不写 start 的标题参数，省略时第一个 token 才会被当成命令；
 // 外面再包一层 cmd /k，tig 退出后窗口留着 —— 万一 tig 起不来，报错不会一闪而过。
 // Windows 11 把默认终端设成 Windows Terminal 时，conhost 那个窗口会自动托管过去。
+func posixCommandLine(argv []string) string {
+	parts := make([]string, len(argv))
+	for i, a := range argv {
+		parts[i] = posixQuote(a)
+	}
+	return strings.Join(parts, " ")
+}
+
+func appleScriptString(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return `"` + s + `"`
+}
+
 func defaultTerm(exe, dir string, argv []string) *exec.Cmd {
 	switch runtime.GOOS {
 	case "windows":
@@ -176,13 +201,13 @@ func defaultTerm(exe, dir string, argv []string) *exec.Cmd {
 		head := []string{"cmd", "/c", "start", "/d", dir, "cmd", "/k"}
 		return exec.Command(head[0], append(head[1:], argv...)...)
 	case "darwin":
-		script := fmt.Sprintf("cd %s && %s", posixQuote(dir), Line(argv))
+		script := fmt.Sprintf("cd %s && %s", posixQuote(dir), posixCommandLine(argv))
 		return exec.Command("osascript",
-			"-e", fmt.Sprintf(`tell application "Terminal" to do script %s`, posixQuote(script)),
+			"-e", fmt.Sprintf(`tell application "Terminal" to do script %s`, appleScriptString(script)),
 			"-e", "activate")
 	default:
 		return exec.Command("x-terminal-emulator", "-e", "sh", "-c",
-			fmt.Sprintf("cd %s && %s", posixQuote(dir), Line(argv)))
+			fmt.Sprintf("cd %s && %s", posixQuote(dir), posixCommandLine(argv)))
 	}
 }
 
@@ -202,13 +227,6 @@ func ensureTERM(env []string) []string {
 		}
 	}
 	return append(env, "TERM="+defaultTERM)
-}
-
-func shellLine(line string) *exec.Cmd {
-	if runtime.GOOS == "windows" {
-		return exec.Command("cmd", "/c", line)
-	}
-	return exec.Command("sh", "-c", line)
 }
 
 // Line 把参数拼成一行看得懂的命令行。只用于回显，

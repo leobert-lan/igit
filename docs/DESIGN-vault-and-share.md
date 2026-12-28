@@ -6,11 +6,11 @@
 
 1. **GitHub**（公网托管平台）
 2. **Gitee**（公网托管平台）
-3. **Gitea**（Jetson 独立部署私有实例）
+3. **Gitea**（独立部署的私有实例）
 4. **AndroidGit**（手机端离线/局域网摆渡网关，兼容 `AndroidGit` 与 `GitSyncer` 元数据及 `syncer-meta` 特殊分支规约）
 
 同时满足：
-- **受保护的密钥使用方式**：默认开启主密码保护（解锁后按会话/超时有效），可在设置中验证主密码后关闭保护（转为本机静默自动解封）以换取便携操作；纯 Go 无 CGO，兼容 Windows / Jetson Linux ARM64 / macOS，本地与远程 SSH 体验一致。
+- **受保护的密钥使用方式**：默认开启主密码保护（解锁后按会话/超时有效），可在设置中验证主密码后关闭保护（转为本机静默自动解封）以换取便携操作；纯 Go 无 CGO，兼容 Windows / Linux ARM64 / macOS，本地与远程 SSH 体验一致。
 - **REPL 与 GUI 双端一致**：核心逻辑全部下沉至 `internal/security`、`internal/provider`、`internal/service`，REPL 与内嵌 Web GUI 共享同一套状态、保险库会话、协议驱动与安全约束。
 
 ---

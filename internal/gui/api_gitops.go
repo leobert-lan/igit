@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"grscan/internal/service"
+	"github.com/leobert-lan/igit/internal/service"
 )
 
 func writeGitOpsError(w http.ResponseWriter, defaultStatus int, err error) {

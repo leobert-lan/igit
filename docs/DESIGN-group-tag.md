@@ -2,7 +2,7 @@
 
 > **【定位：永驻设计规范 / Living Spec】**  
 > **更新日期**：2026-10-19  
-> **关联代码**：[`main.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/main.go)（`cmdGroup`, `pickGroupActionInDirectoryScope`, `cmdTag`, `pickGroupForRepo`）, [`internal/pick/menu.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/internal/pick/menu.go), [`internal/state/state.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/internal/state/state.go)
+> **关联代码**：[`main.go`](../main.go)（`cmdGroup`, `pickGroupActionInDirectoryScope`, `cmdTag`, `pickGroupForRepo`）, [`internal/pick/menu.go`](../internal/pick/menu.go), [`internal/state/state.go`](../internal/state/state.go)
 
 ---
 
@@ -85,7 +85,7 @@
 
 #### 第一层：分组挑选与新建
 ```text
-分组管理 (当前作用域: file:C:\Users\Lenovo\WorkBuddy · 1 个仓库):
+分组管理 (当前作用域: file:C:\Users\alice\workspace · 1 个仓库):
  >  1) Job_Hide   (全量: 0 个仓库, 本作用域: 0 个)
     2) job        (全量: 1 个仓库, 本作用域: 1 个)
     3) leobert    (全量: 4 个仓库, 本作用域: 0 个)

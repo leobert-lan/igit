@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // RepoOpState 描述仓库是否处于合并、变基、挑拣或回滚等进行中状态。

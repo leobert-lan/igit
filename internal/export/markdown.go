@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/render"
-	"grscan/internal/state"
-	"grscan/internal/tree"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/render"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/tree"
+	"github.com/leobert-lan/igit/internal/util"
 )
 
 // MarkdownTree 按目录树组织成一份可读的报告：概览 → 按目录分节 → 线索。

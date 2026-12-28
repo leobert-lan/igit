@@ -6,16 +6,17 @@ import (
 	"compress/zlib"
 	"context"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	"grscan/internal/state"
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/state"
+	"github.com/leobert-lan/igit/internal/util"
+	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
 const (
@@ -214,12 +215,31 @@ func readConfig(gitDir string) gitConfig {
 			name := strings.TrimSuffix(strings.TrimPrefix(section, `remote "`), `"`)
 			if name != "" && (key == "url" || key == "pushurl") {
 				if _, dup := out.remotes[name]; !dup {
-					out.remotes[name] = val
+					out.remotes[name] = stripURLPassword(val)
 				}
 			}
 		}
 	}
 	return out
+}
+
+func stripURLPassword(raw string) string {
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPwd := u.User.Password(); !hasPwd {
+		return raw
+	}
+	if uname := u.User.Username(); uname != "" {
+		u.User = url.User(uname)
+	} else {
+		u.User = nil
+	}
+	return u.String()
 }
 
 func pickPrimaryRemote(remotes map[string]string) string {
@@ -529,19 +549,7 @@ func atoiSign(s string) int {
 
 // ResolveGit 定位 git 可执行文件；找不到返回空串。
 func ResolveGit(explicit string) string {
-	if explicit != "" {
-		if p, err := exec.LookPath(explicit); err == nil {
-			return p
-		}
-	}
-	p, err := exec.LookPath("git")
-	if err != nil {
-		return ""
-	}
-	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Base(p), "git.exe") {
-		return p
-	}
-	return p
+	return gittransport.ResolveGit(explicit)
 }
 
 // DirSize 统计目录占用；不跟随符号链接，遇到错误就当 0。

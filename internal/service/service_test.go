@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"grscan/internal/config"
-	"grscan/internal/search"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/config"
+	"github.com/leobert-lan/igit/internal/search"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func newTestService(t *testing.T) *Service {

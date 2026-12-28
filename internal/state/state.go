@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"grscan/internal/util"
+	"github.com/leobert-lan/igit/internal/util"
+	"github.com/leobert-lan/igit/pkg/vault"
 )
 
 const CurrentVersion = 1
@@ -280,25 +281,33 @@ func Load(statePath string) (*State, error) {
 	return &parsed, nil
 }
 
-// Save 原子写盘，按 path 排序保证 diff 友好。
+// Save 原子写盘（0700 目录 / 0600 文件 + Windows 保护型 DACL），按 path 排序保证 diff 友好。
 func (s *State) Save() error {
 	s.Version = CurrentVersion
 	s.UpdatedAt = time.Now().Format(time.RFC3339)
 	sort.Slice(s.Repos, func(i, j int) bool { return s.Repos[i].ID < s.Repos[j].ID })
 	p := s.path
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	_ = vault.RestrictDirToCurrentUser(dir)
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	_ = vault.RestrictFileToCurrentUser(tmp)
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = vault.RestrictFileToCurrentUser(p)
+	return nil
 }
 
 func (s *State) Path() string { return s.path }

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func repo(path, name string) *state.Repo {

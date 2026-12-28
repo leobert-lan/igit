@@ -2,8 +2,8 @@
 
 > **【定位：永驻分析与设计规范 / Living Spec】**  
 > **更新日期**：2026-10-12  
-> **关联代码**：[`main.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/main.go)（`lsByTag`, `cmdTag`）, [`internal/scope/scope.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/internal/scope/scope.go), [`internal/state/state.go`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/internal/state/state.go)  
-> **前置规范**：[`docs/DESIGN-group-tag.md`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/docs/DESIGN-group-tag.md), [`docs/USAGE.md`](file:///c:/Users/Lenovo/WorkBuddy/scan_git/docs/USAGE.md)
+> **关联代码**：[`main.go`](../main.go)（`lsByTag`, `cmdTag`）, [`internal/scope/scope.go`](../internal/scope/scope.go), [`internal/state/state.go`](../internal/state/state.go)  
+> **前置规范**：[`docs/DESIGN-group-tag.md`](../docs/DESIGN-group-tag.md), [`docs/USAGE.md`](../docs/USAGE.md)
 
 ---
 
