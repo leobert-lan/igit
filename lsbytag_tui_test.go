@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 func createTestRepoPool() []*state.Repo {

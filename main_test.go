@@ -886,7 +886,7 @@ func TestCmdLsDisplaysGroupAndTags(t *testing.T) {
 	}
 
 	expectedSubstrings := []string{
-		"[leobert]",
+		"[alice]",
 		"#backup #helper",
 		"[job]",
 		"#sync",

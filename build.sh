@@ -9,7 +9,7 @@ if ! command -v go >/dev/null 2>&1 && [ -x /usr/local/go/bin/go ]; then
 fi
 
 if ! command -v go >/dev/null 2>&1; then
-    echo "[x] 未找到 go，请先在 Jetson Orin Nano 上安装 Go (linux-arm64) 并将其加入 PATH"
+    echo "[x] 未找到 go，请先在当前 Linux 主机上安装 Go 并将其加入 PATH"
     echo "    https://go.dev/dl/"
     exit 1
 fi

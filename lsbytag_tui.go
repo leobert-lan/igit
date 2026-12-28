@@ -8,7 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"grscan/internal/state"
+	"github.com/leobert-lan/igit/internal/state"
 )
 
 type focusArea int
