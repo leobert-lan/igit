@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path"
 	"runtime"
 	"strings"
 	"sync"
@@ -119,6 +120,19 @@ func (s *Server) Handler() http.Handler {
 		}
 		if r.URL.Path == "/" && s.auth.handleEntryToken(w, r) {
 			return
+		}
+		// 显式指定静态资源 MIME，避免 Windows 注册表被第三方软件篡改（如 .svg）后在 nosniff 下拒载
+		switch strings.ToLower(path.Ext(r.URL.Path)) {
+		case ".svg":
+			w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		case ".ico":
+			w.Header().Set("Content-Type", "image/x-icon")
+		case ".png":
+			w.Header().Set("Content-Type", "image/png")
+		case ".js", ".mjs":
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		case ".css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		fileServer.ServeHTTP(w, r)

@@ -344,13 +344,19 @@ func TestSmartUpdateStrategiesDirtyAutoStashConflictAndVaultResume(t *testing.T)
 		return rec
 	}
 
-	// 0. Embedded favicon assets are served cleanly
-	for _, asset := range []string{"/favicon.svg", "/favicon.ico"} {
+	// 0. Embedded favicon assets are served cleanly with correct MIME types
+	for asset, wantCT := range map[string]string{
+		"/favicon.svg": "image/svg+xml",
+		"/favicon.ico": "image/x-icon",
+	} {
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+asset, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
 			t.Fatalf("expected embedded %s HTTP 200, got %d len=%d", asset, rec.Code, rec.Body.Len())
+		}
+		if gotCT := rec.Header().Get("Content-Type"); !strings.Contains(gotCT, wantCT) {
+			t.Fatalf("expected %s Content-Type containing %q, got %q", asset, wantCT, gotCT)
 		}
 	}
 

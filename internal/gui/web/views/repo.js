@@ -269,10 +269,15 @@ function buildStatusBadgesHtml(detail) {
   const chgTotal = changeTotalOf(detail);
   const brLabel = r.detached ? 'detached' : (r.branch || '-');
 
+  const ahead = r.ahead || 0;
+  const behind = r.behind || 0;
   let syncHtml = '<span class="badge">无上游</span>';
   if (r.has_upstream) {
-    if (r.ahead > 0 || r.behind > 0) {
-      syncHtml = `<span class="badge badge-primary mono">↑${r.ahead} ↓${r.behind}</span>`;
+    if (ahead > 0 || behind > 0) {
+      const parts = [];
+      if (ahead > 0) parts.push(`↑${ahead}`);
+      if (behind > 0) parts.push(`↓${behind}`);
+      syncHtml = `<span class="badge badge-primary mono">${parts.join(' ')}</span>`;
     } else {
       syncHtml = '<span class="badge badge-success">已同步</span>';
     }
@@ -309,6 +314,7 @@ function renderGroupSelectOptions(gSel, detail) {
   }
   const matched = (detail.groups || []).find(g => g.toLowerCase() === (r.group || '').toLowerCase()) || '';
   if (gSel.value !== matched) gSel.value = matched;
+  gSel.classList.toggle('has-group', !!matched);
 }
 
 function renderBranchPopover(detail, actions) {
@@ -506,22 +512,30 @@ function updateTagEditor(detail, actions, force = false) {
   const prevInput = document.getElementById('rAddTagInput');
   const hadFocus = document.activeElement === prevInput;
   const prevDraft = prevInput ? prevInput.value : '';
+  const prevFlowScroll = el.querySelector('.tag-flow')?.scrollTop || 0;
+
+  // 已选标签置前，其余全局标签紧随其后，避免在限高流式区域内重复占位
+  const restPool = poolTags.filter(t => !activeTagLow.has(t.name.toLowerCase()));
+
+  const totalTagCount = activeTags.length + restPool.length;
 
   el.innerHTML = `
-    <div class="tag-row">
-      ${activeTags.map(t => `<button class="chip active r-rm-tag" data-tag="${escapeHtml(t)}">#${escapeHtml(t)} ×</button>`).join('')}
-      <form id="rAddTagForm" style="display:inline-flex">
+    <div class="tag-add-row">
+      <span class="tag-add-title">标签 <span class="mono muted">${activeTags.length ? `${activeTags.length}/${totalTagCount}` : totalTagCount}</span></span>
+      <form id="rAddTagForm" class="tag-add-form">
         <input id="rAddTagInput" class="tag-input" placeholder="+ 标签" autocomplete="off" value="${escapeHtml(prevDraft)}" />
       </form>
     </div>
-    ${poolTags.length ? `
-    <div class="tag-row">
-      ${poolTags.map(t => {
-        const on = activeTagLow.has(t.name.toLowerCase());
-        return `<button class="chip ${on ? 'active' : ''} r-toggle-tag" data-tag="${escapeHtml(t.name)}">${on ? '✓ ' : ''}#${escapeHtml(t.name)}</button>`;
-      }).join('')}
-    </div>` : ''}
+    <div class="tag-flow">
+      ${activeTags.map(t => `<button class="chip active r-rm-tag" data-tag="${escapeHtml(t)}">#${escapeHtml(t)} ×</button>`).join('')}
+      ${restPool.map(t => `<button class="chip r-toggle-tag" data-tag="${escapeHtml(t.name)}">#${escapeHtml(t.name)}</button>`).join('')}
+    </div>
   `;
+
+  if (prevFlowScroll > 0) {
+    const flow = el.querySelector('.tag-flow');
+    if (flow) flow.scrollTop = prevFlowScroll;
+  }
 
   if (hadFocus) {
     const nextInput = document.getElementById('rAddTagInput');
@@ -694,66 +708,70 @@ function mountRepoShell(container, detail, actions) {
         <button id="rNextBtn" class="btn btn-xs">→</button>
       </div>
 
-      <div class="repo-bar-git" aria-label="Git 操作">
-        <div class="bar-menu-wrap">
-          <button id="rBranchQuickBtn" class="btn mono" title="切换或新建分支">
-            <span class="br-quick-ico">⎇</span>
-            <span class="br-quick-name truncate"></span>
-            <span class="muted">▾</span>
-          </button>
-          <div id="rBranchMenu" class="bar-popover hidden"></div>
-        </div>
+      <div class="repo-bar-actions">
+        <div class="repo-bar-group" aria-label="Git 操作">
+          <div class="bar-menu-wrap">
+            <button id="rBranchQuickBtn" class="btn mono" title="切换或新建分支">
+              <span class="br-quick-ico">⎇</span>
+              <span class="br-quick-name truncate"></span>
+              <span class="muted">▾</span>
+            </button>
+            <div id="rBranchMenu" class="bar-popover hidden"></div>
+          </div>
 
-        <div class="bar-menu-wrap split-btn-group">
-          <button id="rUpdateBtn" class="btn split-btn-main" title="Fetch 并智能快进或合并">↓ Update</button>
-          <button id="rUpdateMoreBtn" class="btn split-btn-caret" aria-label="更多更新方式">▾</button>
-          <div id="rUpdateMenu" class="bar-popover hidden">
-            <button class="pop-item" data-upd-act="smart">智能更新（Fetch + FF / Merge）</button>
-            <button class="pop-item" data-upd-act="ff-only">仅快进更新（FF-only）</button>
-            <button class="pop-item" data-upd-act="rebase">变基更新（Rebase）</button>
-            <button class="pop-item" data-upd-act="autostash">自动 Stash 并更新</button>
-            <div class="pop-divider"></div>
-            <button class="pop-item" data-upd-act="fetch">仅 Fetch</button>
-            <button class="pop-item" data-upd-act="fetch-prune">Fetch --prune</button>
+          <div class="bar-menu-wrap split-btn-group">
+            <button id="rUpdateBtn" class="btn split-btn-main" title="Fetch 并智能快进或合并">↓ Update</button>
+            <button id="rUpdateMoreBtn" class="btn split-btn-caret" aria-label="更多更新方式">▾</button>
+            <div id="rUpdateMenu" class="bar-popover hidden">
+              <button class="pop-item" data-upd-act="smart">智能更新（Fetch + FF / Merge）</button>
+              <button class="pop-item" data-upd-act="ff-only">仅快进更新（FF-only）</button>
+              <button class="pop-item" data-upd-act="rebase">变基更新（Rebase）</button>
+              <button class="pop-item" data-upd-act="autostash">自动 Stash 并更新</button>
+              <div class="pop-divider"></div>
+              <button class="pop-item" data-upd-act="fetch">仅 Fetch</button>
+              <button class="pop-item" data-upd-act="fetch-prune">Fetch --prune</button>
+            </div>
+          </div>
+
+          <button id="rCommitTopBtn" class="btn">提交</button>
+          <button id="rPushTopBtn" class="btn">↑ Push</button>
+
+          <div class="bar-menu-wrap">
+            <button id="rStashTopBtn" class="btn">Stash ▾</button>
+            <div id="rStashMenu" class="bar-popover hidden"></div>
           </div>
         </div>
 
-        <button id="rCommitTopBtn" class="btn">提交</button>
-        <button id="rPushTopBtn" class="btn">↑ Push</button>
+        <span class="repo-bar-sep" aria-hidden="true"></span>
 
-        <div class="bar-menu-wrap">
-          <button id="rStashTopBtn" class="btn">Stash ▾</button>
-          <div id="rStashMenu" class="bar-popover hidden"></div>
+        <div class="repo-bar-group" aria-label="辅助工具">
+          <button id="rShareBtn" class="btn">分享</button>
+          <button id="rOpenBtn" class="btn">Open</button>
+          <button id="rTigBtn" class="btn">Tig</button>
+          <button id="rRefreshBtn" class="btn" title="刷新状态">↻</button>
         </div>
-      </div>
-
-      <div class="repo-bar-right">
-        <button id="rShareBtn" class="btn">分享</button>
-        <button id="rOpenBtn" class="btn">Open</button>
-        <button id="rTigBtn" class="btn">Tig</button>
-        <button id="rRefreshBtn" class="btn" title="刷新状态">↻</button>
       </div>
     </div>
 
     <div class="repo-scroll">
       <section class="portrait">
-        <div class="portrait-grid">
-          <div class="portrait-identity">
-            <div id="rPortraitTitle" class="portrait-title"></div>
+        <div class="portrait-layout">
+          <div class="portrait-left">
+            <div class="portrait-head-row">
+              <div id="rPortraitTitle" class="portrait-title"></div>
+              <select id="rGroupSelect" class="select group-pill-select" title="所属分组"></select>
+            </div>
             <div class="portrait-sub mono">
               <span class="truncate" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</span>
               <button id="rCopyPathBtn" class="text-btn">复制</button>
               ${r.size_human ? `<span>${escapeHtml(r.size_human)}</span>` : ''}
             </div>
+            <div class="portrait-note-row">
+              <input id="rNoteInput" class="note-input note-inline" value="${escapeHtml(r.note || '')}" placeholder="添加备注..." />
+            </div>
           </div>
 
-          <div class="portrait-meta">
-            <div class="portrait-meta-row">
-              <select id="rGroupSelect" class="select"></select>
-              <input id="rNoteInput" class="note-input" value="${escapeHtml(r.note || '')}" placeholder="备注..." />
-            </div>
-            <div id="rTagEditor" class="tag-editor"></div>
-          </div>
+          <div id="rTagEditor" class="portrait-tags"></div>
         </div>
       </section>
 
