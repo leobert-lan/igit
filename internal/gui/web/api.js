@@ -108,6 +108,9 @@ export const api = {
   // Phase 3 & 4 Repo & GitOps APIs
   repoDetail: (id) => request('GET', `/api/repo/detail?id=${encodeURIComponent(id)}`),
   repoFile: (id, file) => request('GET', `/api/repo/file?id=${encodeURIComponent(id)}&path=${encodeURIComponent(file)}`),
+  repoRawUrl: (id, file) => `/api/repo/raw?id=${encodeURIComponent(id)}&path=${encodeURIComponent(file)}`,
+  repoTree: (id, dir = '') => request('GET', `/api/repo/tree?id=${encodeURIComponent(id)}&dir=${encodeURIComponent(dir)}`),
+  revealFile: (repo_id, path) => request('POST', '/api/repo/reveal', { repo_id, path }),
   repoDiff: (id, file, section) => request('GET', `/api/repo/diff?id=${encodeURIComponent(id)}&path=${encodeURIComponent(file)}&section=${encodeURIComponent(section)}`),
   repoLog: (params) => {
     const q = new URLSearchParams();
