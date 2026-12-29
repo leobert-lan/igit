@@ -281,3 +281,245 @@ func TestEndToEndWorkbenchGraphStagingIgnoreMergeAndRemotes(t *testing.T) {
 		t.Fatalf("tag delete failed: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSmartUpdateStrategiesDirtyAutoStashConflictAndVaultResume(t *testing.T) {
+	if gitinfo.ResolveGit("") == "" {
+		t.Skip("git not available")
+	}
+
+	tmp := t.TempDir()
+	bareDir := filepath.Join(tmp, "origin.git")
+	repoDir := filepath.Join(tmp, "local")
+	peerDir := filepath.Join(tmp, "peer")
+	for _, d := range []string{bareDir, repoDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runGitCmd(t, bareDir, "init", "--bare", "-b", "main")
+	runGitCmd(t, repoDir, "init", "-b", "main")
+	runGitCmd(t, repoDir, "config", "user.name", "local")
+	runGitCmd(t, repoDir, "config", "user.email", "local@example.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "base.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "-A")
+	runGitCmd(t, repoDir, "commit", "-m", "init")
+	runGitCmd(t, repoDir, "remote", "add", "origin", bareDir)
+	runGitCmd(t, repoDir, "push", "-u", "origin", "main")
+
+	// Clone a peer repo to push remote commits independently
+	runGitCmd(t, tmp, "clone", bareDir, peerDir)
+	runGitCmd(t, peerDir, "config", "user.name", "peer")
+	runGitCmd(t, peerDir, "config", "user.email", "peer@example.com")
+
+	home := filepath.Join(tmp, "home")
+	cfgPath, stPath := config.Paths(home)
+	cfg := config.Default()
+	_ = config.Save(cfgPath, cfg)
+	st, _ := state.Load(stPath)
+	inspected := gitinfo.Inspect(repoDir, gitinfo.KindRepo, "", true)
+	st.Repos = []*state.Repo{inspected}
+	_ = st.Save()
+
+	svc := service.New(home, cfgPath, stPath, cfg, st)
+	srv, err := New(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+	repoID := inspected.ID
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, "http://127.0.0.1:8080"+path, &buf)
+		req.Header.Set(tokenHeaderName, srv.Token())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 0. Embedded favicon assets are served cleanly
+	for _, asset := range []string{"/favicon.svg", "/favicon.ico"} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+asset, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+			t.Fatalf("expected embedded %s HTTP 200, got %d len=%d", asset, rec.Code, rec.Body.Len())
+		}
+	}
+
+	// 1. Up to date
+	rec := doReq(http.MethodPost, "/api/gitops/update", map[string]any{"repo_id": repoID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update up_to_date failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var ures service.UpdateResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &ures); err != nil || ures.Status != "up_to_date" {
+		t.Fatalf("expected up_to_date, got %+v err=%v", ures, err)
+	}
+
+	// 2. Peer pushes commit -> smart Update fast-forwards cleanly
+	if err := os.WriteFile(filepath.Join(peerDir, "peer1.txt"), []byte("from peer 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, peerDir, "add", "-A")
+	runGitCmd(t, peerDir, "commit", "-m", "peer commit 1")
+	runGitCmd(t, peerDir, "push", "origin", "main")
+
+	rec = doReq(http.MethodPost, "/api/gitops/update", map[string]any{"repo_id": repoID, "strategy": "smart"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update ff failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ures); err != nil || ures.Status != "fast_forward" || ures.Behind != 1 {
+		t.Fatalf("expected fast_forward behind=1, got %+v err=%v", ures, err)
+	}
+
+	// 3. Diverge cleanly (different files): ff-only returns diverged_blocked, smart merges automatically
+	if err := os.WriteFile(filepath.Join(repoDir, "local1.txt"), []byte("local 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "-A")
+	runGitCmd(t, repoDir, "commit", "-m", "local diverge 1")
+
+	if err := os.WriteFile(filepath.Join(peerDir, "peer2.txt"), []byte("peer 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, peerDir, "add", "-A")
+	runGitCmd(t, peerDir, "commit", "-m", "peer diverge 2")
+	runGitCmd(t, peerDir, "push", "origin", "main")
+
+	rec = doReq(http.MethodPost, "/api/gitops/update", map[string]any{"repo_id": repoID, "strategy": "ff-only"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update ff-only diverged failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ures); err != nil || ures.Status != "diverged_blocked" || ures.Ahead != 1 || ures.Behind != 1 {
+		t.Fatalf("expected diverged_blocked (1,1), got %+v err=%v", ures, err)
+	}
+
+	// Dirty tracked file blocks three-way smart merge -> auto_stash + skip_fetch succeeds & restores dirty file
+	if err := os.WriteFile(filepath.Join(repoDir, "base.txt"), []byte("dirty local edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(http.MethodPost, "/api/gitops/update", map[string]any{"repo_id": repoID, "strategy": "smart", "skip_fetch": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update dirty_blocked failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ures); err != nil || ures.Status != "dirty_blocked" {
+		t.Fatalf("expected dirty_blocked, got %+v err=%v", ures, err)
+	}
+
+	rec = doReq(http.MethodPost, "/api/gitops/update", map[string]any{
+		"repo_id":    repoID,
+		"strategy":   "smart",
+		"auto_stash": true,
+		"skip_fetch": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update auto_stash failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ures); err != nil || ures.Status != "merged" || !ures.AutoStashed {
+		t.Fatalf("expected merged with auto_stashed=true, got %+v err=%v", ures, err)
+	}
+	rawBase, _ := os.ReadFile(filepath.Join(repoDir, "base.txt"))
+	if !strings.Contains(string(rawBase), "dirty local edit") {
+		t.Fatalf("expected dirty edit restored after auto-stash update, got %q", string(rawBase))
+	}
+	// Restore clean base.txt and push merged state
+	runGitCmd(t, repoDir, "checkout", "--", "base.txt")
+	runGitCmd(t, repoDir, "push", "origin", "main")
+	runGitCmd(t, peerDir, "pull", "--ff-only", "origin", "main")
+
+	// 4. Rebase strategy on clean divergence
+	if err := os.WriteFile(filepath.Join(repoDir, "local_rb.txt"), []byte("local rb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "-A")
+	runGitCmd(t, repoDir, "commit", "-m", "local rebase commit")
+
+	if err := os.WriteFile(filepath.Join(peerDir, "peer_rb.txt"), []byte("peer rb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, peerDir, "add", "-A")
+	runGitCmd(t, peerDir, "commit", "-m", "peer rebase commit")
+	runGitCmd(t, peerDir, "push", "origin", "main")
+
+	rec = doReq(http.MethodPost, "/api/gitops/update", map[string]any{"repo_id": repoID, "strategy": "rebase"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update rebase failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ures); err != nil || ures.Status != "rebased" {
+		t.Fatalf("expected rebased, got %+v err=%v", ures, err)
+	}
+	runGitCmd(t, repoDir, "push", "origin", "main")
+	runGitCmd(t, peerDir, "pull", "--ff-only", "origin", "main")
+
+	// 5. Conflicting divergence returns structured conflict & sets op_state
+	if err := os.WriteFile(filepath.Join(repoDir, "base.txt"), []byte("local conflict\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repoDir, "add", "-A")
+	runGitCmd(t, repoDir, "commit", "-m", "local conflict edit")
+
+	if err := os.WriteFile(filepath.Join(peerDir, "base.txt"), []byte("peer conflict\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, peerDir, "add", "-A")
+	runGitCmd(t, peerDir, "commit", "-m", "peer conflict edit")
+	runGitCmd(t, peerDir, "push", "origin", "main")
+
+	rec = doReq(http.MethodPost, "/api/gitops/update", map[string]any{"repo_id": repoID, "strategy": "smart"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update conflict failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ures); err != nil || ures.Status != "conflict" || len(ures.Conflicts) == 0 {
+		t.Fatalf("expected structured conflict, got %+v err=%v", ures, err)
+	}
+	// Abort merge to leave clean state
+	rec = doReq(http.MethodPost, "/api/gitops/op/abort", map[string]any{"repo_id": repoID})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("abort after conflict failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Commit + Push with locked vault returns HTTP 423 vault_locked with committed=true (not swallowed into HTTP 400!)
+	rec = doReq(http.MethodPost, "/api/vault/init", map[string]any{
+		"protected": true, "password": "vault-pw-123", "auto_lock_minutes": 15,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("vault init failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/providers/save", map[string]any{
+		"id": "gh", "name": "GitHub", "type": "github", "base_url": "https://github.com",
+		"username": "alice", "token": "ghp_dummy", "auto_verify": false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("provider save failed: %d %s", rec.Code, rec.Body.String())
+	}
+	runGitCmd(t, repoDir, "remote", "add", "gh", "https://github.com/alice/demo.git")
+	_ = doReq(http.MethodPost, "/api/vault/lock", map[string]any{})
+
+	// Update against locked provider remote returns HTTP 423 vault_locked
+	rec = doReq(http.MethodPost, "/api/gitops/update", map[string]any{"repo_id": repoID, "remote": "gh"})
+	if rec.Code != http.StatusLocked || !strings.Contains(rec.Body.String(), `"vault_locked"`) {
+		t.Fatalf("expected 423 vault_locked on update with locked vault, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Commit + push against locked provider remote returns HTTP 423 vault_locked + committed:true
+	if err := os.WriteFile(filepath.Join(repoDir, "vault_commit.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(http.MethodPost, "/api/gitops/commit", map[string]any{
+		"repo_id":      repoID,
+		"message":      "commit before locked push",
+		"stage_all":    true,
+		"push_remotes": []string{"gh"},
+	})
+	if rec.Code != http.StatusLocked || !strings.Contains(rec.Body.String(), `"vault_locked"`) || !strings.Contains(rec.Body.String(), `"committed":true`) {
+		t.Fatalf("expected 423 vault_locked + committed:true on commit+push, got %d %s", rec.Code, rec.Body.String())
+	}
+}

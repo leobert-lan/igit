@@ -24,6 +24,7 @@ export function formatVaultStatusText(st) {
  */
 export function openVaultUnlockModal(opts = {}) {
   const mode = opts.code === 'vault_uninitialized' ? 'init' : 'unlock';
+  const resume = !!opts.resume;
 
   return new Promise((resolve) => {
     let settled = false;
@@ -39,7 +40,7 @@ export function openVaultUnlockModal(opts = {}) {
 
     const cancel = () => {
       if (busy) return;
-      closeModal();
+      closeModal({ silent: true });
       finish({ ok: false, cancelled: true });
     };
 
@@ -114,8 +115,9 @@ export function openVaultUnlockModal(opts = {}) {
           try {
             const st = await api.vaultInit({ protected: initProtected, password: pw, auto_lock_minutes: ttl });
             busy = false;
-            closeModal();
-            showToast(initProtected ? '保险库已解锁' : '保险库已初始化（免密）');
+            // 必须静默关闭再 resolve，否则 closeModal 触发 onClose 会先以 cancelled 结束 Promise
+            closeModal({ silent: true });
+            showToast(initProtected ? '已解锁' : '已初始化');
             finish({ ok: true, status: st });
           } catch (err) {
             busy = false;
@@ -152,7 +154,7 @@ export function openVaultUnlockModal(opts = {}) {
         </div>
         <div class="modal-foot">
           <button id="vmCancel" class="btn" ${busy ? 'disabled' : ''}>取消</button>
-          <button id="vmSubmit" class="btn btn-primary" ${busy ? 'disabled' : ''}>${busy ? '验证中...' : '解锁'}</button>
+          <button id="vmSubmit" class="btn btn-primary" ${busy ? 'disabled' : ''}>${busy ? '验证中...' : (resume ? '解锁并继续' : '解锁')}</button>
         </div>
       `, { onClose: () => finish({ ok: false, cancelled: true }) });
 
@@ -173,7 +175,8 @@ export function openVaultUnlockModal(opts = {}) {
         try {
           const st = await api.vaultUnlock(pw);
           busy = false;
-          closeModal();
+          // 必须静默关闭再 resolve，否则 closeModal 触发 onClose 会先以 cancelled 结束 Promise，导致原操作无法继续
+          closeModal({ silent: true });
           showToast('已解锁');
           finish({ ok: true, status: st });
         } catch (err) {
@@ -199,7 +202,7 @@ export async function runWithVault(fn) {
     return { ok: true, result: await fn() };
   } catch (err) {
     if (!isVaultRequiredError(err)) throw err;
-    const outcome = await openVaultUnlockModal({ code: err.code, message: err.message });
+    const outcome = await openVaultUnlockModal({ code: err.code, message: err.message, resume: true });
     if (!outcome.ok) return { ok: false, cancelled: true };
     return { ok: true, result: await fn() };
   }

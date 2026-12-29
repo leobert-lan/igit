@@ -10,10 +10,11 @@ import (
 
 // VaultRequiredError 是结构化错误，指示需要初始化或解锁保险库后方可继续使用受保护密钥。
 type VaultRequiredError struct {
-	Code    string               `json:"code"` // "vault_uninitialized" | "vault_locked"
-	Status  security.VaultStatus `json:"vault_status"`
-	Message string               `json:"message"`
-	Err     error                `json:"-"`
+	Code      string               `json:"code"` // "vault_uninitialized" | "vault_locked"
+	Status    security.VaultStatus `json:"vault_status"`
+	Message   string               `json:"message"`
+	Committed bool                 `json:"committed,omitempty"`
+	Err       error                `json:"-"`
 }
 
 func (e *VaultRequiredError) Error() string {

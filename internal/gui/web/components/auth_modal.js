@@ -15,6 +15,8 @@ function opSubmitLabel(op) {
       return 'Fetch';
     case 'pull':
       return 'Pull';
+    case 'update':
+      return '更新';
     case 'tag_push':
       return '推送标签';
     default:
@@ -46,7 +48,7 @@ export function openAuthChallengeModal(initialChallenge, executeWithAuth) {
 
     const cancel = () => {
       if (busy) return;
-      closeModal();
+      closeModal({ silent: true });
       finish({ ok: false, cancelled: true, challenge });
     };
 
@@ -59,6 +61,7 @@ export function openAuthChallengeModal(initialChallenge, executeWithAuth) {
       try {
         const result = await executeWithAuth(authOverride, challenge);
         busy = false;
+        closeModal({ silent: true });
         finish({
           ok: true,
           result,
@@ -66,11 +69,10 @@ export function openAuthChallengeModal(initialChallenge, executeWithAuth) {
           saved: !!opts.saved,
           switchedToPAT: !!opts.switchedToPAT,
         });
-        closeModal();
       } catch (err) {
         busy = false;
         if (isVaultRequiredError(err)) {
-          const unlocked = await openVaultUnlockModal({ code: err.code, message: err.message });
+          const unlocked = await openVaultUnlockModal({ code: err.code, message: err.message, resume: true });
           if (unlocked.ok) {
             challenge = {
               ...challenge,
@@ -100,8 +102,8 @@ export function openAuthChallengeModal(initialChallenge, executeWithAuth) {
           render();
           return;
         }
+        closeModal({ silent: true });
         finish({ ok: false, error: err, challenge });
-        closeModal();
         showToast(err.message);
       }
     };
@@ -298,7 +300,7 @@ export function openAuthChallengeModal(initialChallenge, executeWithAuth) {
         // 选择存入保险库且保险库未解锁时，先完成解锁，保证验证通过后能直接落盘
         if (isSSHPass && sshPersist === 'vault' && !challenge.vault_unlocked) {
           const code = challenge.vault_initialized ? 'vault_locked' : 'vault_uninitialized';
-          const unlocked = await openVaultUnlockModal({ code });
+          const unlocked = await openVaultUnlockModal({ code, resume: true });
           if (!unlocked.ok) {
             render();
             return;
@@ -365,7 +367,7 @@ export async function runWithGitAuth(initialFn, retryFn) {
     return { ok: true, result };
   } catch (err) {
     if (isVaultRequiredError(err)) {
-      const unlocked = await openVaultUnlockModal({ code: err.code, message: err.message });
+      const unlocked = await openVaultUnlockModal({ code: err.code, message: err.message, resume: true });
       if (!unlocked.ok) return { ok: false, cancelled: true };
       return await runWithGitAuth(initialFn, retryFn);
     }

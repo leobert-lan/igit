@@ -145,6 +145,8 @@ export const api = {
     request('POST', '/api/gitops/fetch', auth ? { repo_id, remote, prune, auth } : { repo_id, remote, prune }),
   pullFFOnly: (repo_id, remote = '', auth = null) =>
     request('POST', '/api/gitops/pull', auth ? { repo_id, remote, auth } : { repo_id, remote }),
+  updateRepo: (repo_id, opts = {}) =>
+    request('POST', '/api/gitops/update', { repo_id, ...opts }),
   pushRemotes: (repo_id, remotes, with_tags = false, auth = null) =>
     request('POST', '/api/gitops/push', auth ? { repo_id, remotes, with_tags, auth } : { repo_id, remotes, with_tags }),
   checkoutBranch: (repo_id, payload) => request('POST', '/api/gitops/checkout', { repo_id, ...payload }),

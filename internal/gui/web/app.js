@@ -531,6 +531,8 @@ function bindUI() {
     if (e.key === 'Escape') {
       if (!document.getElementById('modalBackdrop').classList.contains('hidden')) {
         closeModal();
+      } else if (document.querySelector('#repoWorkbench .bar-popover:not(.hidden)')) {
+        document.querySelectorAll('#repoWorkbench .bar-popover').forEach(el => el.classList.add('hidden'));
       } else if (store.activeRepoId) {
         actions.exitRepo();
       }

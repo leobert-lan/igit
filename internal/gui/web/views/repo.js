@@ -4,7 +4,17 @@ import { escapeHtml, showToast, openModal, closeModal } from '../components/ui.j
 import { resetFilesState, loadFilePreview, renderTabFiles, renderFilePreviewPanel } from './repo_files.js';
 import { resetChangesState, firstChangeTarget, findBestChangeTarget, loadSelectedChangeDiff, renderTabChanges } from './repo_changes.js';
 import { resetGraphState, markGraphStale, ensureGraphLoaded, renderTabHistory } from './repo_graph.js';
-import { renderTabBranches, openCreateBranchModal, openCreateTagModal } from './repo_branches.js';
+import {
+  renderTabBranches,
+  runSmartUpdate,
+  runFetchRemotes,
+  openPushModal,
+  openCheckoutModal,
+  openCreateBranchModal,
+  openCreateTagModal,
+  openStashPushModal,
+  openStashDiffModal,
+} from './repo_branches.js';
 import { openCommitModal } from '../components/commit_modal.js';
 import { openShareModal } from '../components/share_modal.js';
 import { openSettingsModal } from './settings.js';
@@ -13,8 +23,32 @@ let loadingRepoId = null;
 let mountedRepoId = null;
 let lastTagEditorSig = '';
 let lastOpBannerSig = '';
+let openPopoverId = null;
+let popoverDismissWired = false;
+
+function closeBarPopovers() {
+  openPopoverId = null;
+  document.querySelectorAll('#repoWorkbench .bar-popover').forEach(el => el.classList.add('hidden'));
+}
+
+function ensurePopoverDismiss() {
+  if (popoverDismissWired) return;
+  popoverDismissWired = true;
+  document.addEventListener('click', (e) => {
+    if (!openPopoverId) return;
+    if (!e.target.closest('.bar-menu-wrap')) {
+      closeBarPopovers();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && openPopoverId) {
+      closeBarPopovers();
+    }
+  });
+}
 
 export function unmountRepoWorkbench() {
+  closeBarPopovers();
   mountedRepoId = null;
   loadingRepoId = null;
   lastTagEditorSig = '';
@@ -103,7 +137,7 @@ function makeCtx(repoId, actions) {
         openModal(`
           <div class="modal-head"><span>Cherry-pick</span><button id="mX" class="mini-btn">✕</button></div>
           <div class="modal-body field-stack">
-            <div>将 <span class="badge mono">${escapeHtml(commitInfo.short)}</span> 挑拣到当前分支 <span class="badge badge-primary mono">${escapeHtml(detail.repo.branch || 'HEAD')}</span>？</div>
+            <div>将 <span class="badge mono">${escapeHtml(commitInfo.short)}</span> 挑拣到 <span class="badge badge-primary mono">${escapeHtml(detail.repo.branch || 'HEAD')}</span>？</div>
             <div class="muted">${escapeHtml(commitInfo.subject)}</div>
           </div>
           <div class="modal-foot">
@@ -120,10 +154,10 @@ function makeCtx(repoId, actions) {
             const res = await api.cherryPick(repoId, commitInfo.sha);
             closeModal();
             if (res.status === 'conflict') {
-              showToast(`Cherry-pick 产生 ${res.conflicts?.length || 1} 个冲突，已切至改动面板`);
+              showToast(`Cherry-pick 产生 ${res.conflicts?.length || 1} 个冲突`);
               store.repoTab = 'changes';
             } else {
-              showToast(`Cherry-pick 完成 · ${commitInfo.short}`);
+              showToast(`已挑拣 ${commitInfo.short}`);
             }
             await loadAndRenderRepo(repoId, actions, true, { forceDiff: true });
           } catch (err) {
@@ -277,12 +311,116 @@ function renderGroupSelectOptions(gSel, detail) {
   if (gSel.value !== matched) gSel.value = matched;
 }
 
-function updateRepoBar(detail) {
+function renderBranchPopover(detail, actions) {
+  const menu = document.getElementById('rBranchMenu');
+  if (!menu) return;
+  const r = detail.repo;
+  const locals = detail.branches?.Locals || [];
+  const hasDirty = r.dirty || changeTotalOf(detail) > 0;
+  const ctx = makeCtx(r.id, actions);
+
+  menu.innerHTML = `
+    <div class="pop-sec-head">本地分支</div>
+    <div class="pop-scroll">
+      ${locals.length ? locals.map(lb => `
+        <button class="pop-item ${lb.IsCurrent ? 'active' : ''}" data-sw-br="${escapeHtml(lb.Name)}" ${lb.IsCurrent ? 'disabled' : ''}>
+          <span class="mono truncate">${lb.IsCurrent ? '● ' : ''}${escapeHtml(lb.Name)}</span>
+          ${lb.Track ? `<span class="badge mono">${escapeHtml(lb.Track)}</span>` : (lb.IsCurrent ? '<span class="badge badge-primary">当前</span>' : '')}
+        </button>
+      `).join('') : '<div class="pop-empty muted">无本地分支</div>'}
+    </div>
+    <div class="pop-divider"></div>
+    <button id="rPopNewBranch" class="pop-item">+ 新建分支</button>
+    <button id="rPopManageBranches" class="pop-item">分支与远端管理…</button>
+  `;
+
+  menu.querySelectorAll('[data-sw-br]').forEach(btn => {
+    btn.onclick = () => {
+      closeBarPopovers();
+      openCheckoutModal(r, hasDirty, { isRemote: false, name: btn.getAttribute('data-sw-br') }, ctx);
+    };
+  });
+  menu.querySelector('#rPopNewBranch').onclick = () => {
+    closeBarPopovers();
+    openCreateBranchModal(r, ctx, '');
+  };
+  menu.querySelector('#rPopManageBranches').onclick = () => {
+    closeBarPopovers();
+    ctx.switchTab('branches');
+  };
+}
+
+function renderStashPopover(detail, actions) {
+  const menu = document.getElementById('rStashMenu');
+  if (!menu) return;
+  const r = detail.repo;
+  const stashes = detail.stashes || [];
+  const hasDirty = r.dirty || changeTotalOf(detail) > 0;
+  const ctx = makeCtx(r.id, actions);
+
+  menu.innerHTML = `
+    <button id="rPopStashPush" class="pop-item" ${hasDirty ? '' : 'disabled'}>+ 贮藏当前改动</button>
+    ${stashes.length ? `
+      <div class="pop-divider"></div>
+      <div class="pop-sec-head">贮藏列表 (${stashes.length})</div>
+      <div class="pop-scroll">
+        ${stashes.slice(0, 6).map(st => `
+          <div class="pop-stash-row">
+            <div class="pop-stash-info">
+              <span class="mono" style="font-weight:600">${escapeHtml(st.ref)}</span>
+              <span class="muted truncate" title="${escapeHtml(st.message)}">${escapeHtml(st.message)}</span>
+            </div>
+            <div class="row-btn-group">
+              <button class="btn btn-xs r-pop-st-diff" data-ref="${escapeHtml(st.ref)}">Diff</button>
+              <button class="btn btn-xs btn-primary r-pop-st-pop" data-ref="${escapeHtml(st.ref)}">Pop</button>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    ` : ''}
+    <div class="pop-divider"></div>
+    <button id="rPopManageStashes" class="pop-item">管理全部…</button>
+  `;
+
+  menu.querySelector('#rPopStashPush').onclick = () => {
+    closeBarPopovers();
+    openStashPushModal(r, ctx);
+  };
+  menu.querySelectorAll('.r-pop-st-diff').forEach(btn => {
+    btn.onclick = () => {
+      closeBarPopovers();
+      openStashDiffModal(r.id, btn.getAttribute('data-ref'));
+    };
+  });
+  menu.querySelectorAll('.r-pop-st-pop').forEach(btn => {
+    btn.onclick = async () => {
+      closeBarPopovers();
+      const ref = btn.getAttribute('data-ref');
+      try {
+        await api.stashApply(r.id, ref, true);
+        showToast(`已弹出 ${ref}`);
+        await ctx.reloadRepo(true);
+      } catch (err) {
+        showToast(err.message);
+      }
+    };
+  });
+  menu.querySelector('#rPopManageStashes').onclick = () => {
+    closeBarPopovers();
+    ctx.switchTab('branches');
+  };
+}
+
+function updateRepoBar(detail, actions) {
   const r = detail.repo;
   const idx = store.repoQueueIds.indexOf(r.id);
   const totalQueue = store.repoQueueIds.length || 1;
   const posText = idx >= 0 ? `${idx + 1} / ${totalQueue}` : '1 / 1';
   const chgTotal = changeTotalOf(detail);
+  const remotes = detail.remotes || [];
+  const hasRemote = remotes.length > 0;
+  const stashes = detail.stashes || [];
+  const brLabel = r.detached ? 'detached' : (r.branch || '-');
 
   const posEl = document.getElementById('rPosText');
   if (posEl) posEl.textContent = posText;
@@ -290,11 +428,43 @@ function updateRepoBar(detail) {
   if (prevBtn) prevBtn.disabled = idx <= 0;
   const nextBtn = document.getElementById('rNextBtn');
   if (nextBtn) nextBtn.disabled = idx < 0 || idx >= totalQueue - 1;
+
+  const brBtn = document.getElementById('rBranchQuickBtn');
+  if (brBtn) {
+    brBtn.querySelector('.br-quick-name').textContent = brLabel;
+  }
+
+  const updateBtn = document.getElementById('rUpdateBtn');
+  const updateMoreBtn = document.getElementById('rUpdateMoreBtn');
+  if (updateBtn) {
+    updateBtn.disabled = !hasRemote;
+    updateBtn.textContent = r.behind > 0 ? `↓ Update ${r.behind}` : '↓ Update';
+    updateBtn.classList.toggle('btn-primary', hasRemote && r.behind > 0 && chgTotal === 0);
+  }
+  if (updateMoreBtn) {
+    updateMoreBtn.disabled = !hasRemote;
+  }
+
   const commitBtn = document.getElementById('rCommitTopBtn');
   if (commitBtn) {
     commitBtn.textContent = chgTotal > 0 ? `提交 ${chgTotal}` : '提交';
     commitBtn.classList.toggle('btn-primary', chgTotal > 0);
   }
+
+  const pushBtn = document.getElementById('rPushTopBtn');
+  if (pushBtn) {
+    pushBtn.disabled = !hasRemote;
+    pushBtn.textContent = r.ahead > 0 ? `↑ Push ${r.ahead}` : '↑ Push';
+    pushBtn.classList.toggle('btn-primary', hasRemote && r.ahead > 0 && chgTotal === 0);
+  }
+
+  const stashBtn = document.getElementById('rStashTopBtn');
+  if (stashBtn) {
+    stashBtn.textContent = stashes.length > 0 ? `Stash ${stashes.length} ▾` : 'Stash ▾';
+  }
+
+  if (openPopoverId === 'rBranchMenu') renderBranchPopover(detail, actions);
+  if (openPopoverId === 'rStashMenu') renderStashPopover(detail, actions);
 }
 
 function updatePortraitHeader(detail) {
@@ -366,7 +536,6 @@ function updateTagEditor(detail, actions, force = false) {
       const res = await api.toggleTag(r.id, tag);
       const nextTags = res.tags || [];
       detail.repo.tags = nextTags;
-      // 同步更新当前仓 global_tags 计数（避免拉整仓 /api/repo/detail）
       const low = tag.toLowerCase();
       const list = (detail.global_tags || []).map(x => ({ ...x }));
       const idx = list.findIndex(x => x.name.toLowerCase() === low);
@@ -380,7 +549,6 @@ function updateTagEditor(detail, actions, force = false) {
       detail.global_tags = list;
       patchStoreRepo(detail.repo);
       store.workspaceDirty = true;
-      // 仅局部刷新标签栏，不触碰工作区/Diff/提交树
       updateTagEditor(detail, actions, true);
     } catch (err) {
       showToast(err.message);
@@ -423,7 +591,7 @@ function updateOpBanner(detail, actions) {
       <div class="op-banner-info">
         <span class="badge ${op.conflict_count > 0 ? 'badge-error' : 'badge-success'}">${escapeHtml(opKindLabel(op.kind))}</span>
         ${op.target_ref ? `<span class="mono truncate">${escapeHtml(op.target_ref)}</span>` : ''}
-        <span class="muted">${op.conflict_count > 0 ? `剩余 ${op.conflict_count} 个冲突文件` : '冲突已全部解决'}</span>
+        <span class="muted">${op.conflict_count > 0 ? `剩余 ${op.conflict_count} 个冲突` : '冲突已全部解决'}</span>
       </div>
       <div class="op-banner-acts">
         ${store.repoTab !== 'changes' ? '<button id="opGoChgBtn" class="btn btn-xs">查看冲突</button>' : ''}
@@ -466,7 +634,7 @@ function updateOpBanner(detail, actions) {
       try {
         await api.opAbort(r.id);
         closeModal();
-        showToast('已中止操作');
+        showToast('已中止');
         await loadAndRenderRepo(r.id, actions, true, { forceDiff: true });
       } catch (err) {
         showToast(err.message);
@@ -497,11 +665,25 @@ function updateTabStrip(detail) {
   });
 }
 
+function toggleBarPopover(id, onOpen) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const willOpen = openPopoverId !== id;
+  closeBarPopovers();
+  if (willOpen) {
+    if (typeof onOpen === 'function') onOpen();
+    openPopoverId = id;
+    el.classList.remove('hidden');
+  }
+}
+
 function mountRepoShell(container, detail, actions) {
+  ensurePopoverDismiss();
   const r = detail.repo;
   mountedRepoId = r.id;
   lastTagEditorSig = '';
   lastOpBannerSig = '';
+  closeBarPopovers();
 
   container.innerHTML = `
     <div class="repo-bar">
@@ -511,34 +693,68 @@ function mountRepoShell(container, detail, actions) {
         <span id="rPosText" class="mono muted" style="font-size:12px">1 / 1</span>
         <button id="rNextBtn" class="btn btn-xs">→</button>
       </div>
+
+      <div class="repo-bar-git" aria-label="Git 操作">
+        <div class="bar-menu-wrap">
+          <button id="rBranchQuickBtn" class="btn mono" title="切换或新建分支">
+            <span class="br-quick-ico">⎇</span>
+            <span class="br-quick-name truncate"></span>
+            <span class="muted">▾</span>
+          </button>
+          <div id="rBranchMenu" class="bar-popover hidden"></div>
+        </div>
+
+        <div class="bar-menu-wrap split-btn-group">
+          <button id="rUpdateBtn" class="btn split-btn-main" title="Fetch 并智能快进或合并">↓ Update</button>
+          <button id="rUpdateMoreBtn" class="btn split-btn-caret" aria-label="更多更新方式">▾</button>
+          <div id="rUpdateMenu" class="bar-popover hidden">
+            <button class="pop-item" data-upd-act="smart">智能更新（Fetch + FF / Merge）</button>
+            <button class="pop-item" data-upd-act="ff-only">仅快进更新（FF-only）</button>
+            <button class="pop-item" data-upd-act="rebase">变基更新（Rebase）</button>
+            <button class="pop-item" data-upd-act="autostash">自动 Stash 并更新</button>
+            <div class="pop-divider"></div>
+            <button class="pop-item" data-upd-act="fetch">仅 Fetch</button>
+            <button class="pop-item" data-upd-act="fetch-prune">Fetch --prune</button>
+          </div>
+        </div>
+
+        <button id="rCommitTopBtn" class="btn">提交</button>
+        <button id="rPushTopBtn" class="btn">↑ Push</button>
+
+        <div class="bar-menu-wrap">
+          <button id="rStashTopBtn" class="btn">Stash ▾</button>
+          <div id="rStashMenu" class="bar-popover hidden"></div>
+        </div>
+      </div>
+
       <div class="repo-bar-right">
         <button id="rShareBtn" class="btn">分享</button>
-        <button id="rCommitTopBtn" class="btn">提交</button>
         <button id="rOpenBtn" class="btn">Open</button>
         <button id="rTigBtn" class="btn">Tig</button>
-        <button id="rRefreshBtn" class="btn">↻ 刷新</button>
+        <button id="rRefreshBtn" class="btn" title="刷新状态">↻</button>
       </div>
     </div>
 
     <div class="repo-scroll">
       <section class="portrait">
-        <div class="portrait-top">
-          <div>
+        <div class="portrait-grid">
+          <div class="portrait-identity">
             <div id="rPortraitTitle" class="portrait-title"></div>
             <div class="portrait-sub mono">
-              <span>${escapeHtml(r.path)}</span>
+              <span class="truncate" title="${escapeHtml(r.path)}">${escapeHtml(r.path)}</span>
               <button id="rCopyPathBtn" class="text-btn">复制</button>
               ${r.size_human ? `<span>${escapeHtml(r.size_human)}</span>` : ''}
             </div>
           </div>
-          <select id="rGroupSelect" class="select"></select>
-        </div>
 
-        <div class="note-row">
-          <input id="rNoteInput" class="note-input" value="${escapeHtml(r.note || '')}" placeholder="备注..." />
+          <div class="portrait-meta">
+            <div class="portrait-meta-row">
+              <select id="rGroupSelect" class="select"></select>
+              <input id="rNoteInput" class="note-input" value="${escapeHtml(r.note || '')}" placeholder="备注..." />
+            </div>
+            <div id="rTagEditor" class="tag-editor"></div>
+          </div>
         </div>
-
-        <div id="rTagEditor" class="tag-editor"></div>
       </section>
 
       <div id="rOpBannerSlot"></div>
@@ -556,10 +772,62 @@ function mountRepoShell(container, detail, actions) {
     </div>
   `;
 
+  // Navigation
   document.getElementById('rBackBtn').onclick = actions.exitRepo;
   document.getElementById('rPrevBtn').onclick = () => actions.stepRepo(-1);
   document.getElementById('rNextBtn').onclick = () => actions.stepRepo(1);
+
+  // Primary Git actions
+  document.getElementById('rBranchQuickBtn').onclick = (e) => {
+    e.stopPropagation();
+    toggleBarPopover('rBranchMenu', () => {
+      if (store.repoDetail) renderBranchPopover(store.repoDetail, actions);
+    });
+  };
+  document.getElementById('rUpdateBtn').onclick = (e) => {
+    closeBarPopovers();
+    if (!store.repoDetail) return;
+    runSmartUpdate(store.repoDetail.repo, makeCtx(r.id, actions), {
+      strategy: 'smart',
+      btnEl: e.currentTarget,
+    });
+  };
+  document.getElementById('rUpdateMoreBtn').onclick = (e) => {
+    e.stopPropagation();
+    toggleBarPopover('rUpdateMenu');
+  };
+  document.querySelectorAll('#rUpdateMenu [data-upd-act]').forEach(btn => {
+    btn.onclick = () => {
+      closeBarPopovers();
+      if (!store.repoDetail) return;
+      const act = btn.getAttribute('data-upd-act');
+      const ctx = makeCtx(r.id, actions);
+      const updBtn = document.getElementById('rUpdateBtn');
+      if (act === 'fetch') runFetchRemotes(store.repoDetail.repo, '', false, ctx, updBtn);
+      else if (act === 'fetch-prune') runFetchRemotes(store.repoDetail.repo, '', true, ctx, updBtn);
+      else if (act === 'autostash') runSmartUpdate(store.repoDetail.repo, ctx, { strategy: 'smart', autoStash: true, btnEl: updBtn });
+      else runSmartUpdate(store.repoDetail.repo, ctx, { strategy: act, btnEl: updBtn });
+    };
+  });
+  document.getElementById('rCommitTopBtn').onclick = () => {
+    closeBarPopovers();
+    if (store.repoDetail) openCommitModal(store.repoDetail, makeCtx(r.id, actions));
+  };
+  document.getElementById('rPushTopBtn').onclick = () => {
+    closeBarPopovers();
+    if (!store.repoDetail) return;
+    openPushModal(store.repoDetail.repo, store.repoDetail.remotes || [], makeCtx(r.id, actions));
+  };
+  document.getElementById('rStashTopBtn').onclick = (e) => {
+    e.stopPropagation();
+    toggleBarPopover('rStashMenu', () => {
+      if (store.repoDetail) renderStashPopover(store.repoDetail, actions);
+    });
+  };
+
+  // Utility actions
   document.getElementById('rShareBtn').onclick = () => {
+    closeBarPopovers();
     if (!store.repoDetail) return;
     openShareModal(store.repoDetail.repo, {
       onShared: async () => {
@@ -568,12 +836,9 @@ function mountRepoShell(container, detail, actions) {
       onOpenSettings: () => openSettingsModal(actions, 'providers'),
     });
   };
-  document.getElementById('rCommitTopBtn').onclick = () => {
-    if (store.repoDetail) openCommitModal(store.repoDetail, makeCtx(r.id, actions));
-  };
   document.getElementById('rCopyPathBtn').onclick = () => {
     if (navigator.clipboard) navigator.clipboard.writeText(r.path).catch(() => {});
-    showToast('已复制路径');
+    showToast('已复制');
   };
   document.getElementById('rOpenBtn').onclick = async () => {
     try { await api.openDir(r.id); } catch (err) { showToast(err.message); }
@@ -622,7 +887,7 @@ function mountRepoShell(container, detail, actions) {
       cur.note = next;
       patchStoreRepo({ id: r.id, note: next });
       store.workspaceDirty = true;
-      showToast('备注已保存');
+      showToast('已保存');
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -646,7 +911,7 @@ export function renderRepoWorkbench(actions) {
     mountRepoShell(container, detail, actions);
   }
 
-  updateRepoBar(detail);
+  updateRepoBar(detail, actions);
   updatePortraitHeader(detail);
   updateNoteInput(detail);
   updateTagEditor(detail, actions);
@@ -675,28 +940,39 @@ function renderTabDupes(body, detail, actions) {
   const dupes = detail.dupes || [];
   const nested = detail.nested || [];
   body.innerHTML = `
-    <div class="branch-stack">
+    <div class="branch-workbench-grid">
       <div class="subpanel">
         <div class="subpanel-head"><span>同源副本</span><span class="mono muted">${dupes.length}</span></div>
         ${dupes.length ? dupes.map(d => `
-          <div class="sub-row">
-            <div style="min-width:0">
-              <div style="font-weight:600">${escapeHtml(d.name)} ${d.group ? `<span class="badge badge-primary">${escapeHtml(d.group)}</span>` : ''}</div>
-              <div class="mono muted truncate">${escapeHtml(d.path)} · ${escapeHtml(d.commit_age || '')}</div>
+          <div class="ref-item">
+            <div class="ref-item-top">
+              <div class="ref-item-title">
+                <span style="font-weight:600">${escapeHtml(d.name)}</span>
+                ${d.group ? `<span class="badge badge-primary">${escapeHtml(d.group)}</span>` : ''}
+              </div>
+              <button class="btn btn-xs r-jump" data-id="${escapeHtml(d.id)}">查看</button>
             </div>
-            <button class="btn btn-xs r-jump" data-id="${escapeHtml(d.id)}">查看</button>
+            <div class="ref-item-sub mono muted">
+              <span class="truncate" title="${escapeHtml(d.path)}">${escapeHtml(d.path)}</span>
+              ${d.commit_age ? `<span style="flex-shrink:0">${escapeHtml(d.commit_age)}</span>` : ''}
+            </div>
           </div>
         `).join('') : '<div class="sub-row muted">无</div>'}
       </div>
       <div class="subpanel">
         <div class="subpanel-head"><span>嵌套子仓</span><span class="mono muted">${nested.length}</span></div>
         ${nested.length ? nested.map(n => `
-          <div class="sub-row">
-            <div style="min-width:0">
-              <div style="font-weight:600">${escapeHtml(n.name)} <span class="badge mono">${escapeHtml(n.kind || 'repo')}</span></div>
-              <div class="mono muted truncate">${escapeHtml(n.path)}</div>
+          <div class="ref-item">
+            <div class="ref-item-top">
+              <div class="ref-item-title">
+                <span style="font-weight:600">${escapeHtml(n.name)}</span>
+                <span class="badge mono">${escapeHtml(n.kind || 'repo')}</span>
+              </div>
+              <button class="btn btn-xs r-jump" data-id="${escapeHtml(n.id)}">进入</button>
             </div>
-            <button class="btn btn-xs r-jump" data-id="${escapeHtml(n.id)}">进入</button>
+            <div class="ref-item-sub mono muted">
+              <span class="truncate" title="${escapeHtml(n.path)}">${escapeHtml(n.path)}</span>
+            </div>
           </div>
         `).join('') : '<div class="sub-row muted">无</div>'}
       </div>

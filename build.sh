@@ -14,10 +14,19 @@ if ! command -v go >/dev/null 2>&1; then
     exit 1
 fi
 
+VERSION="0.2.0"
+if command -v git >/dev/null 2>&1; then
+    GIT_VER="$(git describe --tags --always --dirty 2>/dev/null || true)"
+    if [ -n "$GIT_VER" ]; then
+        VERSION="$GIT_VER"
+    fi
+fi
+
 echo "[*] Go 版本: $(go version)"
 echo "[*] 目标平台: $(uname -s)/$(uname -m)"
+echo "[*] 构建版本: $VERSION"
 
-go build -trimpath -ldflags="-s -w" -o igit .
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o igit .
 echo "[ok] 已生成 $(pwd)/igit"
 
 INSTALL_DIR="$HOME/.local/bin"
@@ -33,7 +42,7 @@ if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
     if [ ! -f "$SHELL_RC" ] || ! grep -Fq "$INSTALL_DIR" "$SHELL_RC"; then
         {
             echo ""
-            echo "# Added by grscan build.sh"
+            echo "# Added by igit build.sh"
             echo "$PATH_LINE"
         } >> "$SHELL_RC"
         echo "[ok] 已将 $INSTALL_DIR 写入 $SHELL_RC"

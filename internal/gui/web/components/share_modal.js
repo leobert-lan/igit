@@ -391,7 +391,7 @@ export async function openShareModal(repo, opts = {}) {
           } catch (err) {
             if (isVaultRequiredError(err)) {
               submitting = false;
-              const outcome = await openVaultUnlockModal({ code: err.code, message: err.message });
+              const outcome = await openVaultUnlockModal({ code: err.code, message: err.message, resume: true });
               if (outcome.ok) {
                 submitting = true;
                 render();

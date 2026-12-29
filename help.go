@@ -17,7 +17,7 @@ import (
 // 4. 会话上下文感知帮助 (REPL 动态按当前 Scope 裁减)
 // ----------------------------------------------------------------
 
-const helpOverviewText = `igit - 本地 git 仓库扫描与整理工具 (v` + version + `)
+var helpOverviewText = `igit - 本地 git 仓库扫描与整理工具 (v` + strings.TrimPrefix(version, "v") + `)
 
 用法:
   igit [选项]                  进入交互式作用域会话 (Tab 补全, exit 退出)

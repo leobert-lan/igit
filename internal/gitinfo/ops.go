@@ -444,22 +444,26 @@ func injectGitAuth(cmd *exec.Cmd, auth GitAuthContext) func() {
 	return gittransport.InjectInteractiveEnv(cmd, auth)
 }
 
-// CheckFastForwardStatus 检查本地当前分支与指定远端分支的拓扑相对关系。
-func CheckFastForwardStatus(dir, gitExe, remote, branch string) (ahead, behind int, hasRemoteBranch bool, err error) {
+// CheckBranchTopology 检查本地分支与任意指定远端引用（如 origin/main）的拓扑超前/落后提交数。
+func CheckBranchTopology(dir, gitExe, localBranch, remoteRef string) (ahead, behind int, hasRemoteBranch bool, err error) {
 	exe := ResolveGit(gitExe)
 	if exe == "" {
 		return 0, 0, false, errors.New("未找到 git 可执行文件")
 	}
+	remoteRef = strings.TrimSpace(remoteRef)
+	localBranch = strings.TrimSpace(localBranch)
+	if remoteRef == "" || localBranch == "" {
+		return 0, 0, false, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	ref := fmt.Sprintf("%s/%s", remote, branch)
-	checkCmd := exec.CommandContext(ctx, exe, "-C", dir, "rev-parse", "--verify", ref)
+	checkCmd := exec.CommandContext(ctx, exe, "-C", dir, "rev-parse", "--verify", remoteRef)
 	if err := checkCmd.Run(); err != nil {
 		return 0, 0, false, nil
 	}
 
-	rangeArg := fmt.Sprintf("%s...%s", branch, ref)
+	rangeArg := fmt.Sprintf("%s...%s", localBranch, remoteRef)
 	cmd := exec.CommandContext(ctx, exe, "-C", dir, "rev-list", "--left-right", "--count", rangeArg)
 	out, err := cmd.Output()
 	if err != nil {
@@ -473,6 +477,11 @@ func CheckFastForwardStatus(dir, gitExe, remote, branch string) (ahead, behind i
 		return ah, bh, true, nil
 	}
 	return 0, 0, true, nil
+}
+
+// CheckFastForwardStatus 检查本地当前分支与指定远端分支的拓扑相对关系。
+func CheckFastForwardStatus(dir, gitExe, remote, branch string) (ahead, behind int, hasRemoteBranch bool, err error) {
+	return CheckBranchTopology(dir, gitExe, branch, fmt.Sprintf("%s/%s", remote, branch))
 }
 
 // GitFetchWithAuth 执行抓取，支持可选 Token 鉴权。

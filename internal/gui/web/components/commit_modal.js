@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { store } from '../store.js';
 import { escapeHtml, showToast, openModal, closeModal } from './ui.js';
-import { isAuthRequiredError, openAuthChallengeModal } from './auth_modal.js';
+import { isAuthRequiredError, openAuthChallengeModal, runWithGitAuth } from './auth_modal.js';
 import { isVaultRequiredError, openVaultUnlockModal } from './vault_modal.js';
 
 function getDraft(repoId) {
@@ -187,18 +187,31 @@ export function openCommitModal(detail, ctx) {
         await ctx.reloadRepo(true);
       } catch (err) {
         if (isVaultRequiredError(err)) {
-          draft.message = '';
-          draft.amend = false;
-          const unlocked = await openVaultUnlockModal({ code: err.code, message: err.message });
+          const alreadyCommitted = err.data?.committed !== false;
+          if (alreadyCommitted) {
+            draft.message = '';
+            draft.amend = false;
+          }
+          const unlocked = await openVaultUnlockModal({ code: err.code, message: err.message, resume: true });
           if (unlocked.ok && pushTargets.length) {
             try {
-              await api.pushRemotes(r.id, pushTargets, false);
-              showToast(`已提交并推送至 ${pushTargets.join(', ')}`);
+              const outcome = await runWithGitAuth(
+                () => api.pushRemotes(r.id, pushTargets, false),
+                (auth, curCh) => {
+                  const rem = curCh.remaining_remotes?.length ? curCh.remaining_remotes : [curCh.remote];
+                  return api.pushRemotes(r.id, rem, false, auth);
+                }
+              );
+              if (outcome.ok) {
+                showToast(`已提交并推送至 ${pushTargets.join(', ')}`);
+              } else if (outcome.cancelled) {
+                showToast('已提交，已取消推送');
+              }
             } catch (perr) {
-              showToast(`提交已成功，但推送失败: ${perr.message}`);
+              showToast(`已提交，推送失败: ${perr.message}`);
             }
           } else if (pushTargets.length) {
-            showToast('提交已成功，已取消后续推送');
+            showToast('已提交，已取消推送');
           }
           await ctx.reloadRepo(true);
           return;

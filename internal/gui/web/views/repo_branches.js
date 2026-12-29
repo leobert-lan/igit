@@ -42,6 +42,196 @@ function remoteAuthBadgesHtml(rm) {
   return badges.join('');
 }
 
+/**
+ * 执行指定或全部远端的 Fetch（含保险库解锁与凭据挑战自动续接）。
+ */
+export async function runFetchRemotes(r, remoteName, prune, ctx, btnEl = null) {
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const outcome = await runWithGitAuth(
+      () => api.fetchRemotes(r.id, remoteName, prune),
+      async (auth, ch) => {
+        const rem = ch.remaining_remotes?.length ? ch.remaining_remotes : [ch.remote];
+        const done = [...(ch.completed_remotes || [])];
+        let lastRes = null;
+        for (let i = 0; i < rem.length; i++) {
+          try {
+            lastRes = await api.fetchRemotes(r.id, rem[i], prune, i === 0 ? auth : null);
+            done.push(rem[i]);
+          } catch (ferr) {
+            if (isAuthRequiredError(ferr)) {
+              ferr.data.auth_challenge.completed_remotes = done;
+              ferr.data.auth_challenge.remaining_remotes = rem.slice(i);
+            }
+            throw ferr;
+          }
+        }
+        return lastRes;
+      }
+    );
+    if (outcome.ok) {
+      const baseMsg = prune ? 'Fetch --prune 完成' : (remoteName ? `Fetch ${remoteName} 完成` : 'Fetch 完成');
+      showToast(outcome.switchedToPAT ? `${baseMsg}（已切换 PAT）` : baseMsg);
+      await ctx.reloadRepo(true);
+    } else {
+      if (outcome.challenge?.completed_remotes?.length) {
+        await ctx.reloadRepo(true);
+      } else if (btnEl && btnEl.isConnected) {
+        btnEl.disabled = false;
+      }
+    }
+  } catch (err) {
+    showToast(err.message);
+    if (btnEl && btnEl.isConnected) btnEl.disabled = false;
+  }
+}
+
+/**
+ * 执行智能 Update（Fetch + 快进/合并/变基），并根据返回的结构化状态处理冲突、脏工作区阻塞与分叉确认。
+ */
+export async function runSmartUpdate(r, ctx, opts = {}) {
+  const {
+    remote = '',
+    strategy = 'smart',
+    prune = false,
+    autoStash = false,
+    skipFetch = false,
+    btnEl = null,
+  } = opts;
+
+  const prevLabel = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '更新中...';
+  }
+  const restoreBtn = () => {
+    if (btnEl && btnEl.isConnected) {
+      btnEl.disabled = false;
+      btnEl.textContent = prevLabel;
+    }
+  };
+
+  try {
+    const reqPayload = {
+      remote,
+      strategy,
+      prune,
+      auto_stash: autoStash,
+      skip_fetch: skipFetch,
+    };
+    const outcome = await runWithGitAuth(
+      () => api.updateRepo(r.id, reqPayload),
+      (auth, ch) => api.updateRepo(r.id, { ...reqPayload, remote: ch.remote || remote, auth })
+    );
+    if (!outcome.ok) {
+      restoreBtn();
+      return;
+    }
+    const res = outcome.result || {};
+    const patNote = outcome.switchedToPAT ? '（已切换 PAT）' : '';
+
+    switch (res.status) {
+      case 'up_to_date':
+        showToast(res.ahead > 0 ? `已是最新 · 待推 ↑${res.ahead}${patNote}` : `已是最新${patNote}`);
+        await ctx.reloadRepo(true);
+        break;
+      case 'fast_forward':
+        showToast(`已快进更新 ↓${res.behind}${res.auto_stashed ? ' · 已恢复 Stash' : ''}${patNote}`);
+        await ctx.reloadRepo(true, { forceDiff: true });
+        break;
+      case 'merged':
+        showToast(`已合并更新 ↑${res.ahead} ↓${res.behind}${res.auto_stashed ? ' · 已恢复 Stash' : ''}${patNote}`);
+        await ctx.reloadRepo(true, { forceDiff: true });
+        break;
+      case 'rebased':
+        showToast(`已变基更新 ↑${res.ahead} ↓${res.behind}${res.auto_stashed ? ' · 已恢复 Stash' : ''}${patNote}`);
+        await ctx.reloadRepo(true, { forceDiff: true });
+        break;
+      case 'fetched_only':
+        showToast(`已 Fetch · 无对应远端分支${patNote}`);
+        await ctx.reloadRepo(true);
+        break;
+      case 'conflict':
+        showToast(`更新产生 ${res.conflicts?.length || 1} 个冲突`);
+        await ctx.switchTab('changes');
+        await ctx.reloadRepo(true, { forceDiff: true });
+        break;
+      case 'stash_pop_conflict':
+        showToast('已更新，恢复 Stash 产生冲突');
+        await ctx.switchTab('changes');
+        await ctx.reloadRepo(true, { forceDiff: true });
+        break;
+      case 'dirty_blocked':
+        await ctx.reloadRepo(true);
+        restoreBtn();
+        openUpdateDirtyModal(r, res, strategy, ctx);
+        return;
+      case 'diverged_blocked':
+        await ctx.reloadRepo(true);
+        restoreBtn();
+        openUpdateDivergedModal(r, res, autoStash, ctx);
+        return;
+      default:
+        showToast(`更新完成${patNote}`);
+        await ctx.reloadRepo(true);
+        break;
+    }
+    restoreBtn();
+  } catch (err) {
+    showToast(err.message);
+    restoreBtn();
+  }
+}
+
+function openUpdateDirtyModal(r, res, strategy, ctx) {
+  openModal(`
+    <div class="modal-head"><span>工作区存在未提交改动</span><button id="mX" class="mini-btn">✕</button></div>
+    <div class="modal-body field-stack">
+      <div>远端 <span class="badge mono">${escapeHtml(res.upstream || res.remote || '')}</span> 有 <span class="badge badge-primary mono">↓${res.behind}</span>${res.ahead > 0 ? ` · 本地 <span class="badge mono">↑${res.ahead}</span>` : ''}。</div>
+      <div class="warn-box">未提交改动阻碍当前整合，可先自动 Stash 并在更新后恢复。</div>
+    </div>
+    <div class="modal-foot">
+      <button id="mC" class="btn">取消</button>
+      <button id="mAutoStash" class="btn btn-primary">自动 Stash 并更新</button>
+    </div>
+  `);
+  document.getElementById('mX').onclick = closeModal;
+  document.getElementById('mC').onclick = closeModal;
+  document.getElementById('mAutoStash').onclick = async () => {
+    closeModal({ silent: true });
+    await runSmartUpdate(r, ctx, {
+      remote: res.remote || '',
+      strategy,
+      autoStash: true,
+      skipFetch: true,
+    });
+  };
+}
+
+function openUpdateDivergedModal(r, res, autoStash, ctx) {
+  openModal(`
+    <div class="modal-head"><span>本地与远端已分叉</span><button id="mX" class="mini-btn">✕</button></div>
+    <div class="modal-body field-stack">
+      <div>与 <span class="badge mono">${escapeHtml(res.upstream || res.remote || '')}</span> 分叉（<span class="mono">↑${res.ahead} ↓${res.behind}</span>），无法仅快进。</div>
+    </div>
+    <div class="modal-foot">
+      <button id="mC" class="btn">取消</button>
+      <button id="mRebase" class="btn">变基 (Rebase)</button>
+      <button id="mMerge" class="btn btn-primary">合并 (Merge)</button>
+    </div>
+  `);
+  document.getElementById('mX').onclick = closeModal;
+  document.getElementById('mC').onclick = closeModal;
+  document.getElementById('mRebase').onclick = async () => {
+    closeModal({ silent: true });
+    await runSmartUpdate(r, ctx, { remote: res.remote || '', strategy: 'rebase', autoStash, skipFetch: true });
+  };
+  document.getElementById('mMerge').onclick = async () => {
+    closeModal({ silent: true });
+    await runSmartUpdate(r, ctx, { remote: res.remote || '', strategy: 'merge', autoStash, skipFetch: true });
+  };
+}
+
 export function renderTabBranches(body, detail, ctx) {
   const r = detail.repo;
   const ov = detail.branches || { Locals: [], RemoteGroups: [] };
@@ -52,103 +242,126 @@ export function renderTabBranches(body, detail, ctx) {
   const tags = detail.tags || [];
   const curBranch = r.detached ? 'HEAD' : (r.branch || '');
   const hasDirty = r.dirty || ((detail.changes?.staged?.length || 0) + (detail.changes?.unstaged?.length || 0) + (detail.changes?.untracked?.length || 0) > 0);
+  const remoteBranchTotal = remoteGroups.reduce((acc, g) => acc + (g.Branches?.length || 0), 0);
 
   const localsHtml = locals.length ? locals.map(lb => `
-    <div class="sub-row">
-      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-width:0;flex:1">
-        <span class="mono" style="font-weight:600">${lb.IsCurrent ? '● ' : ''}${escapeHtml(lb.Name)}</span>
-        ${lb.Upstream ? `<span class="badge mono">${escapeHtml(lb.Upstream)}${lb.Track ? ' · ' + escapeHtml(lb.Track) : ''}</span>` : '<span class="badge">无上游</span>'}
-        <span class="mono muted">${escapeHtml(lb.Commit)}</span>
-        <span class="muted truncate">${escapeHtml(lb.Subject)}</span>
+    <div class="ref-item ${lb.IsCurrent ? 'ref-item-current' : ''}">
+      <div class="ref-item-top">
+        <div class="ref-item-title">
+          <span class="mono ref-name">${lb.IsCurrent ? '● ' : ''}${escapeHtml(lb.Name)}</span>
+          ${lb.Upstream ? `<span class="badge mono">${escapeHtml(lb.Upstream)}${lb.Track ? ' · ' + escapeHtml(lb.Track) : ''}</span>` : '<span class="badge">无上游</span>'}
+          ${lb.IsCurrent ? '<span class="badge badge-primary">当前</span>' : ''}
+        </div>
+        <div class="row-btn-group">
+          ${lb.IsCurrent ? '' : `
+            <button class="btn btn-xs r-co-local" data-br="${escapeHtml(lb.Name)}">切换</button>
+            <button class="btn btn-xs r-merge-ref" data-ref="${escapeHtml(lb.Name)}">合并</button>
+          `}
+          <button class="btn btn-xs r-ren-local" data-br="${escapeHtml(lb.Name)}">改名</button>
+          ${lb.IsCurrent ? '' : `<button class="btn btn-xs btn-danger r-del-local" data-br="${escapeHtml(lb.Name)}">删</button>`}
+        </div>
       </div>
-      <div class="row-btn-group">
-        ${lb.IsCurrent ? '<span class="badge badge-primary">当前</span>' : `
-          <button class="btn btn-xs r-co-local" data-br="${escapeHtml(lb.Name)}">切换</button>
-          <button class="btn btn-xs r-merge-ref" data-ref="${escapeHtml(lb.Name)}">合并</button>
-        `}
-        <button class="btn btn-xs r-ren-local" data-br="${escapeHtml(lb.Name)}">改名</button>
-        ${lb.IsCurrent ? '' : `<button class="btn btn-xs btn-danger r-del-local" data-br="${escapeHtml(lb.Name)}">删</button>`}
+      <div class="ref-item-sub">
+        <span class="mono muted">${escapeHtml(lb.Commit)}</span>
+        <span class="muted truncate" title="${escapeHtml(lb.Subject)}">${escapeHtml(lb.Subject)}</span>
       </div>
     </div>
   `).join('') : '<div class="sub-row muted">无本地分支</div>';
 
-  const remoteBrHtml = remoteGroups.map(grp => `
+  const stashesHtml = stashes.length ? stashes.map(st => `
+    <div class="ref-item">
+      <div class="ref-item-top">
+        <div class="ref-item-title">
+          <span class="badge mono">${escapeHtml(st.ref)}</span>
+          <span class="mono muted" style="font-size:11.5px">${escapeHtml(st.age)}</span>
+        </div>
+        <div class="row-btn-group">
+          <button class="btn btn-xs r-st-diff" data-ref="${escapeHtml(st.ref)}">Diff</button>
+          <button class="btn btn-xs r-st-apply" data-ref="${escapeHtml(st.ref)}">Apply</button>
+          <button class="btn btn-xs btn-primary r-st-pop" data-ref="${escapeHtml(st.ref)}">Pop</button>
+          <button class="btn btn-xs btn-danger r-st-drop" data-ref="${escapeHtml(st.ref)}">删</button>
+        </div>
+      </div>
+      <div class="ref-item-sub">
+        <span class="truncate" title="${escapeHtml(st.message)}">${escapeHtml(st.message)}</span>
+      </div>
+    </div>
+  `).join('') : '<div class="sub-row muted">暂无 Stash</div>';
+
+  const tagsHtml = tags.length ? tags.map(t => `
+    <div class="ref-item">
+      <div class="ref-item-top">
+        <div class="ref-item-title">
+          <span class="ref-badge ref-tag mono">🏷 ${escapeHtml(t.name)}</span>
+          <span class="mono muted">${escapeHtml(t.commit)}</span>
+          ${t.age ? `<span class="mono muted" style="font-size:11.5px">${escapeHtml(t.age)}</span>` : ''}
+        </div>
+        <div class="row-btn-group">
+          ${remotes.length ? `<button class="btn btn-xs r-tag-push" data-tag="${escapeHtml(t.name)}">推送</button>` : ''}
+          <button class="btn btn-xs btn-danger r-tag-del" data-tag="${escapeHtml(t.name)}">删</button>
+        </div>
+      </div>
+      ${t.subject ? `<div class="ref-item-sub"><span class="muted truncate" title="${escapeHtml(t.subject)}">${escapeHtml(t.subject)}</span></div>` : ''}
+    </div>
+  `).join('') : '<div class="sub-row muted">暂无标签</div>';
+
+  const remotesHtml = remotes.length ? remotes.map(rm => `
+    <div class="ref-item">
+      <div class="ref-item-top">
+        <div class="ref-item-title">
+          <span class="mono ref-name">${escapeHtml(rm.name)}</span>
+          ${rm.user ? `<span class="badge mono">${escapeHtml(rm.user)}</span>` : ''}
+          ${remoteAuthBadgesHtml(rm)}
+        </div>
+        <div class="row-btn-group">
+          <button class="btn btn-xs r-fetch-one" data-rm="${escapeHtml(rm.name)}">Fetch</button>
+          <button class="btn btn-xs r-rm-url" data-rm="${escapeHtml(rm.name)}">URL</button>
+          <button class="btn btn-xs r-rm-ren" data-rm="${escapeHtml(rm.name)}">改名</button>
+          <button class="btn btn-xs r-rm-cfg" data-rm="${escapeHtml(rm.name)}">凭据</button>
+          <button class="btn btn-xs btn-danger r-rm-del" data-rm="${escapeHtml(rm.name)}">删</button>
+        </div>
+      </div>
+      <div class="ref-item-sub">
+        <span class="mono muted truncate" title="${escapeHtml(rm.push_url || rm.fetch_url)}">${escapeHtml(rm.push_url || rm.fetch_url)}</span>
+      </div>
+    </div>
+  `).join('') : '<div class="sub-row muted">无远端</div>';
+
+  const remoteBrHtml = remoteGroups.length ? remoteGroups.map(grp => `
     <div class="subpanel">
       <div class="subpanel-head">
         <span>远端分支 · ${escapeHtml(grp.Remote)} <span class="mono muted">${grp.Branches.length}</span></span>
         <button class="text-btn r-fetch-one" data-rm="${escapeHtml(grp.Remote)}">Fetch</button>
       </div>
-      ${grp.Branches.map(rb => `
-        <div class="sub-row">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-width:0;flex:1">
-            <span class="mono">${escapeHtml(rb.FullName)}</span>
-            ${rb.HasLocalTracking
-              ? `<span class="badge badge-success">${escapeHtml(rb.LocalBranch)}</span>`
-              : '<span class="badge badge-warning">无本地追溯</span>'}
-            <span class="mono muted">${escapeHtml(rb.Commit)}</span>
-            <span class="muted truncate">${escapeHtml(rb.Subject)}</span>
+      <div class="subpanel-list" style="max-height:360px">
+        ${grp.Branches.map(rb => `
+          <div class="ref-item">
+            <div class="ref-item-top">
+              <div class="ref-item-title">
+                <span class="mono ref-name">${escapeHtml(rb.FullName)}</span>
+                ${rb.HasLocalTracking
+                  ? `<span class="badge badge-success">${escapeHtml(rb.LocalBranch)}</span>`
+                  : '<span class="badge badge-warning">无本地追溯</span>'}
+              </div>
+              <div class="row-btn-group">
+                <button class="btn btn-xs r-co-remote" data-full="${escapeHtml(rb.FullName)}">切换</button>
+                <button class="btn btn-xs r-merge-ref" data-ref="${escapeHtml(rb.FullName)}">合并</button>
+              </div>
+            </div>
+            <div class="ref-item-sub">
+              <span class="mono muted">${escapeHtml(rb.Commit)}</span>
+              <span class="muted truncate" title="${escapeHtml(rb.Subject)}">${escapeHtml(rb.Subject)}</span>
+            </div>
           </div>
-          <div class="row-btn-group">
-            <button class="btn btn-xs r-co-remote" data-full="${escapeHtml(rb.FullName)}">切换</button>
-            <button class="btn btn-xs r-merge-ref" data-ref="${escapeHtml(rb.FullName)}">合并</button>
-          </div>
-        </div>
-      `).join('')}
-    </div>
-  `).join('');
-
-  const remotesHtml = remotes.length ? remotes.map(rm => `
-    <div class="sub-row">
-      <div style="min-width:0;flex:1">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <span class="mono" style="font-weight:600">${escapeHtml(rm.name)}</span>
-          ${rm.user ? `<span class="badge mono">${escapeHtml(rm.user)}</span>` : ''}
-          ${remoteAuthBadgesHtml(rm)}
-        </div>
-        <div class="mono muted truncate" style="font-size:12px;margin-top:2px">${escapeHtml(rm.push_url || rm.fetch_url)}</div>
-      </div>
-      <div class="row-btn-group">
-        <button class="btn btn-xs r-fetch-one" data-rm="${escapeHtml(rm.name)}">Fetch</button>
-        <button class="btn btn-xs r-rm-url" data-rm="${escapeHtml(rm.name)}">URL</button>
-        <button class="btn btn-xs r-rm-ren" data-rm="${escapeHtml(rm.name)}">改名</button>
-        <button class="btn btn-xs r-rm-cfg" data-rm="${escapeHtml(rm.name)}">凭据</button>
-        <button class="btn btn-xs btn-danger r-rm-del" data-rm="${escapeHtml(rm.name)}">删</button>
+        `).join('')}
       </div>
     </div>
-  `).join('') : '<div class="sub-row muted">无远端</div>';
-
-  const stashesHtml = stashes.length ? stashes.map(st => `
-    <div class="sub-row">
-      <div style="min-width:0;flex:1">
-        <div style="display:flex;align-items:center;gap:7px">
-          <span class="badge mono">${escapeHtml(st.ref)}</span>
-          <span class="truncate">${escapeHtml(st.message)}</span>
-        </div>
-        <div class="mono muted" style="font-size:11.5px;margin-top:2px">${escapeHtml(st.age)}</div>
-      </div>
-      <div class="row-btn-group">
-        <button class="btn btn-xs r-st-diff" data-ref="${escapeHtml(st.ref)}">Diff</button>
-        <button class="btn btn-xs r-st-apply" data-ref="${escapeHtml(st.ref)}">Apply</button>
-        <button class="btn btn-xs btn-primary r-st-pop" data-ref="${escapeHtml(st.ref)}">Pop</button>
-        <button class="btn btn-xs btn-danger r-st-drop" data-ref="${escapeHtml(st.ref)}">删</button>
-      </div>
+  `).join('') : `
+    <div class="subpanel">
+      <div class="subpanel-head"><span>远端分支</span><span class="mono muted">0</span></div>
+      <div class="sub-row muted">无远端分支</div>
     </div>
-  `).join('') : '<div class="sub-row muted">暂无 Stash 记录</div>';
-
-  const tagsHtml = tags.length ? tags.map(t => `
-    <div class="sub-row">
-      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-width:0;flex:1">
-        <span class="ref-badge ref-tag mono">🏷 ${escapeHtml(t.name)}</span>
-        <span class="mono muted">${escapeHtml(t.commit)}</span>
-        <span class="muted truncate">${escapeHtml(t.subject || '')}</span>
-        <span class="mono muted" style="font-size:11.5px">${escapeHtml(t.age || '')}</span>
-      </div>
-      <div class="row-btn-group">
-        ${remotes.length ? `<button class="btn btn-xs r-tag-push" data-tag="${escapeHtml(t.name)}">推送</button>` : ''}
-        <button class="btn btn-xs btn-danger r-tag-del" data-tag="${escapeHtml(t.name)}">删</button>
-      </div>
-    </div>
-  `).join('') : '<div class="sub-row muted">暂无本地 Tag</div>';
+  `;
 
   const repoScroll = document.querySelector('#repoWorkbench .repo-scroll');
   const prevRepoScrollTop = repoScroll ? repoScroll.scrollTop : 0;
@@ -157,42 +370,63 @@ export function renderTabBranches(body, detail, ctx) {
   body.dataset.tabView = 'branches';
 
   body.innerHTML = `
-    <div class="gitops-strip">
-      <button id="gFetchBtn" class="btn">Fetch</button>
-      <button id="gFetchPruneBtn" class="btn" title="清理远端已删分支">Fetch --prune</button>
-      <button id="gPullBtn" class="btn">Pull</button>
-      <button id="gPushBtn" class="btn btn-primary">Push</button>
-      <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap">
-        <button id="gNewBranchBtn" class="btn">+ 分支</button>
-        <button id="gStashPushBtn" class="btn" ${hasDirty ? '' : 'disabled'}>+ Stash</button>
-        <button id="gAddRemoteBtn" class="btn">+ 远端</button>
-      </div>
-    </div>
-    <div class="branch-stack">
-      <div class="subpanel">
-        <div class="subpanel-head"><span>本地分支</span><span class="mono muted">${locals.length}</span></div>
-        ${localsHtml}
-      </div>
-      ${remoteBrHtml}
-      <div class="subpanel">
-        <div class="subpanel-head"><span>远端</span><span class="mono muted">${remotes.length}</span></div>
-        ${remotesHtml}
-      </div>
-      <div class="two-col-panels">
+    <div class="branch-workbench-grid">
+      <div class="domain-col">
+        <div class="domain-col-head">
+          <div class="domain-col-title">
+            <span>本地</span>
+            <span class="mono muted">${locals.length} 分支 · ${stashes.length} Stash · ${tags.length} Tag</span>
+          </div>
+          <div class="row-btn-group">
+            <button id="gNewBranchBtn" class="btn btn-xs">+ 分支</button>
+            <button id="gStashPushBtn" class="btn btn-xs" ${hasDirty ? '' : 'disabled'}>+ Stash</button>
+          </div>
+        </div>
+
+        <div class="subpanel">
+          <div class="subpanel-head">
+            <span>本地分支 <span class="mono muted">${locals.length}</span></span>
+          </div>
+          <div class="subpanel-list" style="max-height:360px">${localsHtml}</div>
+        </div>
+
         <div class="subpanel">
           <div class="subpanel-head">
             <span>Stash 贮藏 <span class="mono muted">${stashes.length}</span></span>
             ${hasDirty ? '<button id="gStashHeadBtn" class="text-btn">+ 贮藏</button>' : ''}
           </div>
-          <div id="rStashList" class="subpanel-list" style="max-height:260px">${stashesHtml}</div>
+          <div id="rStashList" class="subpanel-list" style="max-height:240px">${stashesHtml}</div>
         </div>
+
         <div class="subpanel">
           <div class="subpanel-head">
             <span>Git Tags <span class="mono muted">${tags.length}</span></span>
             <button id="gNewTagBtn" class="text-btn">+ 新建</button>
           </div>
-          <div id="rTagList" class="subpanel-list" style="max-height:260px">${tagsHtml}</div>
+          <div id="rTagList" class="subpanel-list" style="max-height:240px">${tagsHtml}</div>
         </div>
+      </div>
+
+      <div class="domain-col">
+        <div class="domain-col-head">
+          <div class="domain-col-title">
+            <span>远端</span>
+            <span class="mono muted">${remotes.length} 远端 · ${remoteBranchTotal} 远端分支</span>
+          </div>
+          <div class="row-btn-group">
+            ${remotes.length ? '<button id="gFetchPruneBtn" class="btn btn-xs" title="清理远端已删分支">Fetch --prune</button>' : ''}
+            <button id="gAddRemoteBtn" class="btn btn-xs">+ 远端</button>
+          </div>
+        </div>
+
+        <div class="subpanel">
+          <div class="subpanel-head">
+            <span>远端仓库 <span class="mono muted">${remotes.length}</span></span>
+          </div>
+          ${remotesHtml}
+        </div>
+
+        ${remoteBrHtml}
       </div>
     </div>
   `;
@@ -209,73 +443,13 @@ export function renderTabBranches(body, detail, ctx) {
     repoScroll.scrollTop = prevRepoScrollTop;
   }
 
-  // Sync actions
-  const runFetch = async (remoteName, prune, btnEl) => {
-    if (btnEl) btnEl.disabled = true;
-    try {
-      const outcome = await runWithGitAuth(
-        () => api.fetchRemotes(r.id, remoteName, prune),
-        async (auth, ch) => {
-          const rem = ch.remaining_remotes?.length ? ch.remaining_remotes : [ch.remote];
-          const done = [...(ch.completed_remotes || [])];
-          let lastRes = null;
-          for (let i = 0; i < rem.length; i++) {
-            try {
-              lastRes = await api.fetchRemotes(r.id, rem[i], prune, i === 0 ? auth : null);
-              done.push(rem[i]);
-            } catch (ferr) {
-              if (isAuthRequiredError(ferr)) {
-                ferr.data.auth_challenge.completed_remotes = done;
-                ferr.data.auth_challenge.remaining_remotes = rem.slice(i);
-              }
-              throw ferr;
-            }
-          }
-          return lastRes;
-        }
-      );
-      if (outcome.ok) {
-        const baseMsg = prune ? 'Fetch --prune 完成' : (remoteName ? `Fetch ${remoteName} 完成` : 'Fetch 完成');
-        showToast(outcome.switchedToPAT ? `${baseMsg}（已切换 PAT）` : baseMsg);
-        await ctx.reloadRepo(true);
-      } else {
-        if (outcome.challenge?.completed_remotes?.length) {
-          await ctx.reloadRepo(true);
-        } else if (btnEl) {
-          btnEl.disabled = false;
-        }
-      }
-    } catch (err) {
-      showToast(err.message);
-      if (btnEl) btnEl.disabled = false;
-    }
-  };
-  body.querySelector('#gFetchBtn').onclick = (e) => runFetch('', false, e.currentTarget);
-  body.querySelector('#gFetchPruneBtn').onclick = (e) => runFetch('', true, e.currentTarget);
+  // Remote fetch & header actions
+  const fpBtn = body.querySelector('#gFetchPruneBtn');
+  if (fpBtn) fpBtn.onclick = (e) => runFetchRemotes(r, '', true, ctx, e.currentTarget);
   body.querySelectorAll('.r-fetch-one').forEach(btn => {
-    btn.onclick = () => runFetch(btn.getAttribute('data-rm'), false, btn);
+    btn.onclick = () => runFetchRemotes(r, btn.getAttribute('data-rm'), false, ctx, btn);
   });
 
-  body.querySelector('#gPullBtn').onclick = async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try {
-      const outcome = await runWithGitAuth(
-        () => api.pullFFOnly(r.id),
-        (auth, ch) => api.pullFFOnly(r.id, ch.remote, auth)
-      );
-      if (outcome.ok) {
-        showToast(outcome.switchedToPAT ? 'Pull 完成（已切换 PAT）' : 'Pull 完成');
-        await ctx.reloadRepo(true);
-      } else {
-        btn.disabled = false;
-      }
-    } catch (err) {
-      showToast(err.message);
-      btn.disabled = false;
-    }
-  };
-  body.querySelector('#gPushBtn').onclick = () => openPushModal(r, remotes, ctx);
   body.querySelector('#gNewBranchBtn').onclick = () => openCreateBranchModal(r, ctx, '');
   body.querySelector('#gAddRemoteBtn').onclick = () => openAddRemoteModal(r, ctx);
   body.querySelector('#gStashPushBtn').onclick = () => openStashPushModal(r, ctx);
@@ -409,7 +583,7 @@ export function renderTabBranches(body, detail, ctx) {
       } catch (err) {
         showToast(err.message);
       } finally {
-        btn.disabled = false;
+        if (btn.isConnected) btn.disabled = false;
       }
     };
   });
@@ -443,8 +617,8 @@ export function openCreateBranchModal(r, ctx, startPoint = '') {
     <div class="modal-head"><span>新建分支</span><button id="mX" class="mini-btn">✕</button></div>
     <div class="modal-body field-stack">
       <label class="field-label">分支名称<input id="cbName" class="field-input mono" placeholder="feat/..." /></label>
-      <label class="field-label">起点（留空基于当前 HEAD）<input id="cbStart" class="field-input mono" value="${escapeHtml(startPoint)}" placeholder="HEAD / 分支 / SHA" /></label>
-      <label class="chk-row"><input type="checkbox" id="cbCo" checked /><span>创建后立即切换至新分支</span></label>
+      <label class="field-label">起点（留空基于 HEAD）<input id="cbStart" class="field-input mono" value="${escapeHtml(startPoint)}" placeholder="HEAD / 分支 / SHA" /></label>
+      <label class="chk-row"><input type="checkbox" id="cbCo" checked /><span>创建后立即切换</span></label>
     </div>
     <div class="modal-foot">
       <button id="mC" class="btn">取消</button>
@@ -464,7 +638,7 @@ export function openCreateBranchModal(r, ctx, startPoint = '') {
     try {
       await api.branchCreate(r.id, { name, start_point: sp, checkout: co });
       closeModal();
-      showToast(co ? `已创建并切换至 ${name}` : `已创建分支 ${name}`);
+      showToast(co ? `已切换至 ${name}` : `已创建 ${name}`);
       await ctx.reloadRepo(true);
     } catch (err) {
       showToast(err.message);
@@ -508,7 +682,7 @@ function openDeleteBranchModal(r, name, ctx) {
   openModal(`
     <div class="modal-head"><span>删除分支</span><button id="mX" class="mini-btn">✕</button></div>
     <div class="modal-body field-stack">
-      <div>确认安全删除本地分支 <strong class="mono">${escapeHtml(name)}</strong>？（<span class="mono">git branch -d</span>）</div>
+      <div>确认删除本地分支 <strong class="mono">${escapeHtml(name)}</strong>？（<span class="mono">git branch -d</span>）</div>
     </div>
     <div class="modal-foot">
       <button id="mC" class="btn">取消</button>
@@ -523,15 +697,14 @@ function openDeleteBranchModal(r, name, ctx) {
     try {
       await api.branchDelete(r.id, name, false);
       closeModal();
-      showToast(`已删除分支 ${name}`);
+      showToast(`已删除 ${name}`);
       await ctx.reloadRepo(true);
     } catch (err) {
-      // 未合并分支触发二次强删确认
       openModal(`
         <div class="modal-head"><span>分支尚未合并</span><button id="mX" class="mini-btn">✕</button></div>
         <div class="modal-body field-stack">
           <div class="warn-box">${escapeHtml(err.message)}</div>
-          <div>是否强制删除 <strong class="mono">${escapeHtml(name)}</strong>（<span class="mono">git branch -D</span>）？</div>
+          <div>强制删除 <strong class="mono">${escapeHtml(name)}</strong>（<span class="mono">git branch -D</span>）？</div>
         </div>
         <div class="modal-foot">
           <button id="mC" class="btn">取消</button>
@@ -544,7 +717,7 @@ function openDeleteBranchModal(r, name, ctx) {
         try {
           await api.branchDelete(r.id, name, true);
           closeModal();
-          showToast(`已强制删除分支 ${name}`);
+          showToast(`已强制删除 ${name}`);
           await ctx.reloadRepo(true);
         } catch (ferr) {
           showToast(ferr.message);
@@ -558,7 +731,7 @@ function openMergeModal(r, currentBranch, targetRef, ctx) {
   openModal(`
     <div class="modal-head"><span>合并分支</span><button id="mX" class="mini-btn">✕</button></div>
     <div class="modal-body field-stack">
-      <div>将 <span class="badge mono">${escapeHtml(targetRef)}</span> 合并入当前分支 <span class="badge badge-primary mono">${escapeHtml(currentBranch || 'HEAD')}</span></div>
+      <div>将 <span class="badge mono">${escapeHtml(targetRef)}</span> 合并入 <span class="badge badge-primary mono">${escapeHtml(currentBranch || 'HEAD')}</span></div>
       <label class="field-label">合并策略
         <select id="mgMode" class="select">
           <option value="default">默认（允许 Fast-Forward）</option>
@@ -582,11 +755,11 @@ function openMergeModal(r, currentBranch, targetRef, ctx) {
       const res = await api.mergeRef(r.id, targetRef, mode);
       closeModal();
       if (res.status === 'conflict') {
-        showToast(`合并产生 ${res.conflicts?.length || 1} 个冲突，已切至改动面板`);
+        showToast(`合并产生 ${res.conflicts?.length || 1} 个冲突`);
         await ctx.switchTab('changes');
         await ctx.reloadRepo(true);
       } else if (res.status === 'up_to_date') {
-        showToast('已是最新，无需合并');
+        showToast('已是最新');
       } else {
         showToast(`已合并 ${targetRef}`);
         await ctx.reloadRepo(true);
@@ -598,7 +771,7 @@ function openMergeModal(r, currentBranch, targetRef, ctx) {
   };
 }
 
-function openCheckoutModal(r, hasDirty, target, ctx) {
+export function openCheckoutModal(r, hasDirty, target, ctx) {
   const isRemote = target.isRemote;
   const createTrack = isRemote && !target.rb.HasLocalTracking;
   let localName = isRemote ? (target.rb.HasLocalTracking ? target.rb.LocalBranch : target.rb.ShortName) : target.name;
@@ -614,7 +787,7 @@ function openCheckoutModal(r, hasDirty, target, ctx) {
         <div class="info-box">基于 <span class="mono">${escapeHtml(target.rb.FullName)}</span> 新建本地追溯分支</div>
         <label class="field-label">本地分支名<input id="coLocalInp" class="field-input mono" value="${escapeHtml(localName)}" /></label>
       ` : ''}
-      ${hasDirty ? '<div class="warn-box">工作区存在未提交改动，建议先 Stash 贮藏后再切换，避免带入改动或冲突</div>' : ''}
+      ${hasDirty ? '<div class="warn-box">工作区存在未提交改动，建议先 Stash 再切换。</div>' : ''}
     </div>
     <div class="modal-foot">
       <button id="mC" class="btn">取消</button>
@@ -651,7 +824,7 @@ function openCheckoutModal(r, hasDirty, target, ctx) {
   if (stBtn) stBtn.onclick = (e) => execCheckout(true, e.currentTarget);
 }
 
-function openPushModal(r, remotes, ctx) {
+export function openPushModal(r, remotes, ctx) {
   if (!remotes.length) { showToast('无远端'); return; }
   openModal(`
     <div class="modal-head"><span>Push · ${escapeHtml(r.branch || '')}</span><button id="mX" class="mini-btn">✕</button></div>
@@ -681,6 +854,7 @@ function openPushModal(r, remotes, ctx) {
     if (!picked.length) { showToast('请选择远端'); return; }
     const btn = document.getElementById('mO');
     btn.disabled = true;
+    btn.textContent = '推送中...';
     try {
       const outcome = await runWithGitAuth(
         () => api.pushRemotes(r.id, picked, withTags),
@@ -690,17 +864,23 @@ function openPushModal(r, remotes, ctx) {
         }
       );
       if (outcome.ok) {
-        closeModal();
+        closeModal({ silent: true });
         showToast(outcome.switchedToPAT
           ? `已推送至 ${picked.join(', ')}（已切换 PAT）`
           : `已推送至 ${picked.join(', ')}`);
         await ctx.reloadRepo(true);
       } else if (outcome.challenge?.completed_remotes?.length) {
         await ctx.reloadRepo(true);
+      } else if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = '推送';
       }
     } catch (err) {
       showToast(err.message);
-      if (btn.isConnected) btn.disabled = false;
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = '推送';
+      }
     }
   };
 }
@@ -753,7 +933,7 @@ function openEditRemoteUrlModal(r, rm, ctx) {
     try {
       await api.remoteSetUrl(r.id, rm.name, url);
       closeModal();
-      showToast(`已更新 ${rm.name} URL`);
+      showToast(`已更新 ${rm.name}`);
       await ctx.reloadRepo(true);
     } catch (err) { showToast(err.message); }
   };
@@ -779,7 +959,7 @@ function openRenameRemoteModal(r, oldName, ctx) {
     try {
       await api.remoteRename(r.id, oldName, next);
       closeModal();
-      showToast(`已将 ${oldName} 重命名为 ${next}`);
+      showToast(`已重命名为 ${next}`);
       await ctx.reloadRepo(true);
     } catch (err) { showToast(err.message); }
   };
@@ -788,7 +968,7 @@ function openRenameRemoteModal(r, oldName, ctx) {
 async function openRemoteConfigModal(r, rm, ctx) {
   const canSwitch = !!(rm.can_switch_to_https || rm.can_switch_to_ssh);
   const rawProto = rm.protocol || (rm.is_https ? 'https' : 'ssh');
-  let selectedMode = rm.remote_auth_mode || ''; // '' | 'auto' | 'pat' | 'ssh'
+  let selectedMode = rm.remote_auth_mode || '';
   let sshAgentAvail = false;
   if (rawProto === 'ssh' || canSwitch) {
     try {
@@ -934,7 +1114,7 @@ async function openRemoteConfigModal(r, rm, ctx) {
         try {
           const res = await api.remoteSwitchProtocol(r.id, rm.name, target);
           closeModal();
-          showToast(`已切换为 ${target.toUpperCase()} · ${res.new_url}`);
+          showToast(`已切为 ${target.toUpperCase()}`);
           await ctx.reloadRepo(true);
         } catch (err) {
           showToast(err.message);
@@ -1010,7 +1190,7 @@ async function openRemoteConfigModal(r, rm, ctx) {
               await api.saveSSHKey(payload);
             } catch (err) {
               if (isVaultRequiredError(err)) {
-                const unlocked = await openVaultUnlockModal({ code: err.code });
+                const unlocked = await openVaultUnlockModal({ code: err.code, resume: true });
                 if (!unlocked.ok) {
                   render();
                   return;
@@ -1035,9 +1215,9 @@ async function openRemoteConfigModal(r, rm, ctx) {
   render();
 }
 
-function openStashPushModal(r, ctx) {
+export function openStashPushModal(r, ctx) {
   openModal(`
-    <div class="modal-head"><span>贮藏工作区改动 (Stash)</span><button id="mX" class="mini-btn">✕</button></div>
+    <div class="modal-head"><span>贮藏改动 (Stash)</span><button id="mX" class="mini-btn">✕</button></div>
     <div class="modal-body field-stack">
       <label class="field-label">说明（可选）<input id="spMsg" class="field-input" placeholder="WIP: ..." /></label>
       <label class="chk-row"><input type="checkbox" id="spUntracked" checked /><span>包含未跟踪文件（-u）</span></label>
@@ -1057,7 +1237,7 @@ function openStashPushModal(r, ctx) {
     try {
       await api.stashPush(r.id, msg, incU);
       closeModal();
-      showToast('已贮藏工作区改动');
+      showToast('已贮藏');
       await ctx.reloadRepo(true);
     } catch (err) {
       showToast(err.message);
@@ -1066,7 +1246,7 @@ function openStashPushModal(r, ctx) {
   };
 }
 
-async function openStashDiffModal(repoId, ref) {
+export async function openStashDiffModal(repoId, ref) {
   openModal(`
     <div class="modal-head"><span class="mono">${escapeHtml(ref)}</span><button id="mX" class="mini-btn">✕</button></div>
     <div id="stDiffBody" class="modal-body" style="padding:0"><div class="code-view muted">加载中...</div></div>
@@ -1087,9 +1267,9 @@ async function openStashDiffModal(repoId, ref) {
 
 export function openCreateTagModal(r, ctx, targetRef = '', targetHint = '', remotes = []) {
   openModal(`
-    <div class="modal-head"><span>打 Git Tag</span><button id="mX" class="mini-btn">✕</button></div>
+    <div class="modal-head"><span>新建 Tag</span><button id="mX" class="mini-btn">✕</button></div>
     <div class="modal-body field-stack">
-      ${targetHint ? `<div class="info-box mono truncate" title="${escapeHtml(targetHint)}">目标提交: ${escapeHtml(targetHint)}</div>` : ''}
+      ${targetHint ? `<div class="info-box mono truncate" title="${escapeHtml(targetHint)}">${escapeHtml(targetHint)}</div>` : ''}
       <label class="field-label">标签名称<input id="tgName" class="field-input mono" placeholder="v1.0.0" /></label>
       <label class="field-label">目标提交（留空指向 HEAD）<input id="tgTarget" class="field-input mono" value="${escapeHtml(targetRef)}" placeholder="HEAD" /></label>
       <label class="field-label">附注说明（留空创建轻量标签）<input id="tgMsg" class="field-input" placeholder="Release notes..." /></label>
@@ -1119,19 +1299,19 @@ export function openCreateTagModal(r, ctx, targetRef = '', targetHint = '', remo
           (auth, ch) => api.tagPush(r.id, ch.remote, name, auth)
         );
         if (outcome.ok) {
-          closeModal();
-          showToast(`已创建并推送标签 ${name}`);
+          closeModal({ silent: true });
+          showToast(`已创建并推送 ${name}`);
         } else if (outcome.cancelled) {
-          showToast(`已创建本地标签 ${name}，已取消推送`);
+          showToast(`已创建本地标签 ${name}`);
         }
       } else {
         closeModal();
-        showToast(`已创建标签 ${name}`);
+        showToast(`已创建 ${name}`);
       }
       await ctx.reloadRepo(true);
     } catch (err) {
       showToast(err.message);
-      btn.disabled = false;
+      if (btn.isConnected) btn.disabled = false;
     }
   };
 }

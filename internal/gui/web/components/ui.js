@@ -32,16 +32,20 @@ export function openModal(html, opts = {}) {
   const backdrop = document.getElementById('modalBackdrop');
   const card = document.getElementById('modalCard');
   currentModalOnClose = typeof opts.onClose === 'function' ? opts.onClose : null;
+  card.classList.remove('modal-card-lg');
   card.innerHTML = html;
   backdrop.classList.remove('hidden');
 }
 
-export function closeModal() {
+/**
+ * 关闭当前弹窗。传入 { silent: true } 时跳过 onClose，避免成功分支误触取消回调。
+ */
+export function closeModal(opts = {}) {
   const onClose = currentModalOnClose;
   currentModalOnClose = null;
   document.getElementById('modalCard').classList.remove('modal-card-lg');
   document.getElementById('modalBackdrop').classList.add('hidden');
-  if (onClose) onClose();
+  if (onClose && !opts.silent) onClose();
 }
 
 export function wireModalBackdrop() {

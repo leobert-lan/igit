@@ -620,8 +620,9 @@ function renderProvidersTab(body, provSnap, actions) {
         await renderSettings(actions);
       } catch (err) {
         if (isVaultRequiredError(err)) {
-          const outcome = await openVaultUnlockModal({ code: err.code });
+          const outcome = await openVaultUnlockModal({ code: err.code, resume: true });
           if (outcome.ok) {
+            if (actions.onVaultChanged) actions.onVaultChanged(outcome.status);
             try {
               const vr2 = await api.testProvider({ id: pid });
               showToast(vr2.message || '连接成功');
@@ -924,7 +925,7 @@ function renderProviderEditor(body, editState, guides, actions) {
         await renderSettings(actions);
       } catch (err) {
         if (isVaultRequiredError(err)) {
-          const outcome = await openVaultUnlockModal({ code: err.code });
+          const outcome = await openVaultUnlockModal({ code: err.code, resume: true });
           if (outcome.ok) {
             if (actions.onVaultChanged) actions.onVaultChanged(outcome.status);
             try {
@@ -961,8 +962,21 @@ function renderProviderEditor(body, editState, guides, actions) {
       }
     } catch (err) {
       if (isVaultRequiredError(err)) {
-        const outcome = await openVaultUnlockModal({ code: err.code });
-        if (outcome.ok) await renderSettings(actions);
+        const outcome = await openVaultUnlockModal({ code: err.code, resume: true });
+        if (outcome.ok) {
+          if (actions.onVaultChanged) actions.onVaultChanged(outcome.status);
+          editingProvider.data = { ...editingProvider.data, ...payload };
+          try {
+            const vr2 = await api.testProvider({ draft: true, ...payload });
+            showToast(vr2.message || '连接成功');
+            if (vr2.username && !editingProvider.data.username) {
+              editingProvider.data.username = vr2.username;
+            }
+          } catch (err2) {
+            showToast(err2.message);
+          }
+        }
+        await renderSettings(actions);
         return;
       }
       statusEl.textContent = err.message;
@@ -979,7 +993,7 @@ function renderProviderEditor(body, editState, guides, actions) {
       await renderSettings(actions);
     } catch (err) {
       if (isVaultRequiredError(err)) {
-        const outcome = await openVaultUnlockModal({ code: err.code });
+        const outcome = await openVaultUnlockModal({ code: err.code, resume: true });
         if (outcome.ok) {
           if (actions.onVaultChanged) actions.onVaultChanged(outcome.status);
           try {
@@ -1040,7 +1054,7 @@ function openAddSSHKeyDialog(agentAvail, actions) {
       await renderSettings(actions);
     } catch (err) {
       if (isVaultRequiredError(err)) {
-        const outcome = await openVaultUnlockModal({ code: err.code });
+        const outcome = await openVaultUnlockModal({ code: err.code, resume: true });
         if (outcome.ok) {
           if (actions.onVaultChanged) actions.onVaultChanged(outcome.status);
           try {

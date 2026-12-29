@@ -163,6 +163,47 @@ func GitMerge(dir, gitExe, ref, mode string) (*MergeResult, error) {
 	return nil, fmt.Errorf("合并失败: %v", err)
 }
 
+// GitRebase 将当前分支变基至指定分支/引用；若发生冲突返回结构化冲突状态而非裸错。
+func GitRebase(dir, gitExe, ref string) (*MergeResult, error) {
+	if err := ValidateRefArg(ref); err != nil {
+		return nil, err
+	}
+	if op := GetRepoOpState(dir, gitExe, nil); op.Kind != "" {
+		return nil, fmt.Errorf("仓库正处于 %s 进行中状态，请先完成或中止当前操作", op.Kind)
+	}
+	exe := ResolveGit(gitExe)
+	if exe == "" {
+		return nil, errors.New("未找到 git 可执行文件")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	cmd := nonInteractiveGitCmd(ctx, exe, "-C", dir, "rebase", ref)
+	out, err := cmd.CombinedOutput()
+	msg := strings.TrimSpace(string(out))
+	if err == nil {
+		status := "ok"
+		low := strings.ToLower(msg)
+		if strings.Contains(low, "is up to date") || strings.Contains(low, "up-to-date") {
+			status = "up_to_date"
+		}
+		return &MergeResult{Status: status, Output: msg}, nil
+	}
+
+	op := GetRepoOpState(dir, gitExe, nil)
+	if op.Kind == "rebase" || op.ConflictCount > 0 {
+		return &MergeResult{
+			Status:    "conflict",
+			Output:    msg,
+			Conflicts: op.Conflicts,
+		}, nil
+	}
+	if msg != "" {
+		return nil, fmt.Errorf("变基失败: %s", msg)
+	}
+	return nil, fmt.Errorf("变基失败: %v", err)
+}
+
 // GitCherryPick 挑拣指定提交至当前分支，冲突时返回结构化冲突状态。
 func GitCherryPick(dir, gitExe, sha string) (*MergeResult, error) {
 	sha = strings.TrimSpace(sha)

@@ -11,11 +11,15 @@ import (
 func writeGitOpsError(w http.ResponseWriter, defaultStatus int, err error) {
 	var vaultErr *service.VaultRequiredError
 	if errors.As(err, &vaultErr) {
-		writeJSON(w, http.StatusLocked, map[string]any{
+		payload := map[string]any{
 			"error":        vaultErr.Error(),
 			"code":         vaultErr.Code,
 			"vault_status": vaultErr.Status,
-		})
+		}
+		if vaultErr.Committed {
+			payload["committed"] = true
+		}
+		writeJSON(w, http.StatusLocked, payload)
 		return
 	}
 	var authErr *service.AuthRequiredError
@@ -41,6 +45,7 @@ func (s *Server) registerGitOpsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/gitops/commit", s.auth.protectAPI(s.handleGitOpsCommit))
 	mux.HandleFunc("/api/gitops/fetch", s.auth.protectAPI(s.handleGitOpsFetch))
 	mux.HandleFunc("/api/gitops/pull", s.auth.protectAPI(s.handleGitOpsPull))
+	mux.HandleFunc("/api/gitops/update", s.auth.protectAPI(s.handleGitOpsUpdate))
 	mux.HandleFunc("/api/gitops/push", s.auth.protectAPI(s.handleGitOpsPush))
 	mux.HandleFunc("/api/gitops/checkout", s.auth.protectAPI(s.handleGitOpsCheckout))
 	mux.HandleFunc("/api/gitops/remote/add", s.auth.protectAPI(s.handleGitOpsRemoteAdd))
@@ -263,6 +268,27 @@ func (s *Server) handleGitOpsPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"output": out})
+}
+
+func (s *Server) handleGitOpsUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		RepoID string `json:"repo_id"`
+		service.UpdateRequest
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "请求体无效")
+		return
+	}
+	res, err := s.svc.UpdateRepoWithAuth(body.RepoID, body.UpdateRequest)
+	if err != nil {
+		writeGitOpsError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleGitOpsPush(w http.ResponseWriter, r *http.Request) {

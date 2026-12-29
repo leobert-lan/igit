@@ -93,6 +93,12 @@ func (s *Service) CommitFlexible(repoID string, req CommitRequest) (*CommitResul
 	if len(req.PushRemotes) > 0 {
 		pushOut, perr := s.PushRepoWithAuth(repoID, req.PushRemotes, false, req.Auth)
 		if perr != nil {
+			var vaultErr *VaultRequiredError
+			if errors.As(perr, &vaultErr) {
+				cp := *vaultErr
+				cp.Committed = true
+				return res, &cp
+			}
 			var authErr *AuthRequiredError
 			if errors.As(perr, &authErr) {
 				authErr.Challenge.Operation = "commit_push"
@@ -100,7 +106,7 @@ func (s *Service) CommitFlexible(repoID string, req CommitRequest) (*CommitResul
 				authErr.Challenge.CommitOutput = out
 				return res, authErr
 			}
-			return res, fmt.Errorf("提交已成功，但推送失败: %v", perr)
+			return res, fmt.Errorf("提交已成功，但推送失败: %w", perr)
 		}
 		res.PushOutput = pushOut
 	}
