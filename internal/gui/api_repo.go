@@ -3,6 +3,8 @@ package gui
 import (
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -66,6 +68,9 @@ func stripURLPasswordOnly(raw string) string {
 func (s *Server) registerRepoRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/repo/detail", s.auth.protectAPI(s.handleRepoDetail))
 	mux.HandleFunc("/api/repo/file", s.auth.protectAPI(s.handleRepoFile))
+	mux.HandleFunc("/api/repo/raw", s.auth.protectAPI(s.handleRepoRaw))
+	mux.HandleFunc("/api/repo/tree", s.auth.protectAPI(s.handleRepoTree))
+	mux.HandleFunc("/api/repo/reveal", s.auth.protectAPI(s.handleRepoReveal))
 	mux.HandleFunc("/api/repo/diff", s.auth.protectAPI(s.handleRepoDiff))
 	mux.HandleFunc("/api/repo/log", s.auth.protectAPI(s.handleRepoLog))
 	mux.HandleFunc("/api/repo/commit", s.auth.protectAPI(s.handleRepoCommit))
@@ -254,6 +259,139 @@ func (s *Server) handleRepoFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, prev)
+}
+
+func buildSafeInlineDisposition(baseName string) string {
+	var sb strings.Builder
+	for _, r := range baseName {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' && r != ';' {
+			sb.WriteRune(r)
+		} else {
+			sb.WriteByte('_')
+		}
+	}
+	ascii := strings.TrimSpace(sb.String())
+	if ascii == "" {
+		ascii = "file"
+	}
+	return `inline; filename="` + ascii + `"; filename*=UTF-8''` + url.PathEscape(baseName)
+}
+
+// handleRepoRaw 仅向已鉴权的同源前端提供白名单原生媒体流（图片/SVG/PDF/音视频）。
+// 关键不变量：
+// 1. 先显式设置白名单 Content-Type 再调用 http.ServeContent，禁止 Go 自动 MIME 嗅探；
+// 2. SVG 强制叠加 sandbox CSP，防止即便在新标签页打开也执行内嵌脚本；
+// 3. 仅 PDF 允许 SAMEORIGIN 同源嵌帧，其余类型保持 DENY。
+func (s *Server) handleRepoRaw(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	repoID := strings.TrimSpace(r.URL.Query().Get("id"))
+	relPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	repo, ok := s.svc.GetRepoClone(repoID)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "仓库不存在")
+		return
+	}
+	spec, allowed := gitinfo.LookupSafeRawMedia(relPath)
+	if !allowed {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "不支持该文件类型的原生流预览")
+		return
+	}
+	full, fi, err := gitinfo.ResolveSafeRepoFile(repo.Path, relPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSONError(w, http.StatusNotFound, "文件不存在")
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if fi.Size() > spec.MaxBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "文件超出预览体积上限")
+		return
+	}
+	f, err := os.Open(util.LongPath(full))
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "无法读取文件")
+		return
+	}
+	defer f.Close()
+
+	h := w.Header()
+	h.Set("Content-Type", spec.Mime)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Disposition", buildSafeInlineDisposition(filepath.Base(full)))
+	switch spec.Kind {
+	case gitinfo.PreviewKindSVG:
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+	case gitinfo.PreviewKindPDF:
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Content-Security-Policy", "frame-ancestors 'self'; script-src 'none'; base-uri 'none'; form-action 'none'")
+	default:
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	}
+
+	http.ServeContent(w, r, filepath.Base(full), fi.ModTime(), f)
+}
+
+func (s *Server) handleRepoTree(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	repoID := strings.TrimSpace(r.URL.Query().Get("id"))
+	relDir := strings.TrimSpace(r.URL.Query().Get("dir"))
+	repo, ok := s.svc.GetRepoClone(repoID)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "仓库不存在")
+		return
+	}
+	nodes, truncated, err := gitinfo.ReadRepoDir(repo.Path, relDir, 300)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"dir":       relDir,
+		"nodes":     nodes,
+		"truncated": truncated,
+	})
+}
+
+func (s *Server) handleRepoReveal(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		RepoID string `json:"repo_id"`
+		Path   string `json:"path"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "请求体无效")
+		return
+	}
+	repo, ok := s.svc.GetRepoClone(strings.TrimSpace(body.RepoID))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "仓库不存在")
+		return
+	}
+	full, _, err := gitinfo.ResolveSafeRepoFile(repo.Path, body.Path)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := RevealFileInExplorer(full); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": full})
 }
 
 func (s *Server) handleRepoDiff(w http.ResponseWriter, r *http.Request) {

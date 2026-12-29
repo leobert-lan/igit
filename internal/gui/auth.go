@@ -65,12 +65,14 @@ func (a *authGuard) validToken(cand string) bool {
 }
 
 // applySecurityHeaders 为所有本地 Web GUI 响应注入标准浏览器防攻击头。
+// 允许同源媒体流（img/media/frame/object）用于原生图片/PDF/音视频预览，
+// 但严格维持 frame-ancestors 'none' 与 script-src 'self' 防止跨站嵌入与脚本注入。
 func applySecurityHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; frame-src 'self'; object-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 }
 
 // isLocalHost 拒绝非本机 Host 头，防止 DNS Rebinding 攻击。

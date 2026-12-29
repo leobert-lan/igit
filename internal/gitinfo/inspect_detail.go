@@ -6,14 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/leobert-lan/igit/internal/util"
 )
@@ -71,21 +68,32 @@ type CommitDetail struct {
 
 // FileNode 表示仓库只读文件树中的一个节点。
 type FileNode struct {
-	Path  string `json:"path"` // 使用正斜杠的仓库内相对路径
-	Name  string `json:"name"`
-	IsDir bool   `json:"is_dir"`
-	Depth int    `json:"depth"`
-	Size  int64  `json:"size,omitempty"`
+	Path    string `json:"path"` // 使用正斜杠的仓库内相对路径
+	Name    string `json:"name"`
+	IsDir   bool   `json:"is_dir"`
+	Depth   int    `json:"depth"`
+	Size    int64  `json:"size,omitempty"`
+	HasMore bool   `json:"has_more,omitempty"` // 目录子节点尚未预加载，点击时按需拉取
 }
 
 // FilePreview 表示仓库内单个文件的只读预览结果。
+// 典型 JSON 样例：
+//   文本类：{"path":"README.md","kind":"markdown","language":"markdown","content":"# Demo","is_markdown":true,"size":120}
+//   媒体类：{"path":"docs/arch.png","kind":"image","mime":"image/png","raw_supported":true,"is_binary":true,"size":48210}
 type FilePreview struct {
-	Path       string `json:"path"`
-	Content    string `json:"content"`
-	IsMarkdown bool   `json:"is_markdown"`
-	IsBinary   bool   `json:"is_binary"`
-	Truncated  bool   `json:"truncated"`
-	Size       int64  `json:"size"`
+	Path         string `json:"path"`
+	Kind         string `json:"kind"`                    // markdown | code | json | csv | svg | image | pdf | audio | video | binary
+	Mime         string `json:"mime,omitempty"`          // 安全白名单 MIME 或兜底类型说明
+	Language     string `json:"language,omitempty"`      // 代码/结构化文本语言提示
+	Encoding     string `json:"encoding,omitempty"`      // 非 UTF-8 解码来源标识（如 GB18030 / UTF-16LE）
+	Content      string `json:"content,omitempty"`       // 文本类内容（受 256KB 上限保护）
+	RawSupported bool   `json:"raw_supported,omitempty"` // 是否可通过 /api/repo/raw 安全流式读取
+	RawTooLarge  bool   `json:"raw_too_large,omitempty"` // 原生媒体是否超出预览体积上限
+	MaxRawBytes  int64  `json:"max_raw_bytes,omitempty"` // 该媒体类型允许的体积上限
+	IsMarkdown   bool   `json:"is_markdown"`             // 兼容字段：等价于 kind == "markdown"
+	IsBinary     bool   `json:"is_binary"`
+	Truncated    bool   `json:"truncated"`
+	Size         int64  `json:"size"`
 }
 
 // GetWorkingChanges 获取仓库当前 staged / unstaged / untracked 明细。
@@ -403,18 +411,7 @@ func ReadRepoTree(dir string, maxDepth, maxEntries int) ([]FileNode, string, boo
 			return
 		}
 		// 目录优先，同级按名称排序（README 优先于其他普通文件便于第一眼看到）
-		sort.Slice(entries, func(i, j int) bool {
-			di, dj := entries[i].IsDir(), entries[j].IsDir()
-			if di != dj {
-				return di
-			}
-			ni, nj := strings.ToLower(entries[i].Name()), strings.ToLower(entries[j].Name())
-			ri, rj := strings.HasPrefix(ni, "readme"), strings.HasPrefix(nj, "readme")
-			if ri != rj {
-				return ri
-			}
-			return ni < nj
-		})
+		sortDirEntries(entries)
 
 		for _, e := range entries {
 			if len(nodes) >= maxEntries {
@@ -446,63 +443,23 @@ func ReadRepoTree(dir string, maxDepth, maxEntries int) ([]FileNode, string, boo
 					readmePath = rel
 				}
 			}
+			if e.IsDir() && depth+1 >= maxDepth {
+				node.HasMore = true
+			}
+			idx := len(nodes)
 			nodes = append(nodes, node)
 			if e.IsDir() && depth+1 < maxDepth {
+				before := len(nodes)
 				walk(filepath.Join(curDir, name), rel, depth+1)
+				if truncated && len(nodes) == before {
+					nodes[idx].HasMore = true
+				}
 			}
 		}
 	}
 
 	walk(dir, "", 0)
 	return nodes, readmePath, truncated, nil
-}
-
-// ReadFilePreview 安全读取仓库内单个文件的只读文本预览，防止路径穿越和超大文件。
-func ReadFilePreview(dir, relPath string) (*FilePreview, error) {
-	full, err := safeJoinUnder(dir, relPath)
-	if err != nil {
-		return nil, err
-	}
-	fi, err := os.Stat(util.LongPath(full))
-	if err != nil {
-		return nil, err
-	}
-	if fi.IsDir() {
-		return nil, errors.New("目标是目录而非文件")
-	}
-	prev, err := readLimitedText(full, maxPreviewBytes)
-	if err != nil {
-		return nil, err
-	}
-	prev.Path = filepath.ToSlash(relPath)
-	prev.Size = fi.Size()
-	low := strings.ToLower(prev.Path)
-	prev.IsMarkdown = strings.HasSuffix(low, ".md") || strings.HasSuffix(low, ".markdown")
-	return prev, nil
-}
-
-func readLimitedText(fullPath string, limit int64) (*FilePreview, error) {
-	f, err := os.Open(util.LongPath(fullPath))
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	buf, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	truncated := int64(len(buf)) > limit
-	if truncated {
-		buf = buf[:limit]
-	}
-	if bytes.IndexByte(buf, 0) >= 0 || !utf8.Valid(buf) {
-		return &FilePreview{IsBinary: true, Truncated: truncated}, nil
-	}
-	return &FilePreview{
-		Content:   string(buf),
-		Truncated: truncated,
-	}, nil
 }
 
 // safeJoinUnder 严格限制 relPath 必须落在 baseDir 子树内，阻止 .. 穿越与符号链接越界。

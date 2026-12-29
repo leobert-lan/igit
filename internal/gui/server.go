@@ -10,14 +10,17 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/leobert-lan/igit/internal/service"
+	"github.com/leobert-lan/igit/internal/util"
 	"github.com/leobert-lan/igit/pkg/gittransport"
 )
 
@@ -225,6 +228,66 @@ func OpenDirInExplorer(path string) error {
 		cmd = exec.Command("open", cleanPath)
 	default:
 		cmd = exec.Command("xdg-open", cleanPath)
+	}
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Start()
+}
+
+// ValidateLocalFilePath 校验待在文件管理器中定位的本地普通文件路径（拒绝 UNC、控制字符、前导 - 与越界符号链接）。
+func ValidateLocalFilePath(rawPath string) (string, error) {
+	s := strings.TrimSpace(rawPath)
+	if s == "" {
+		return "", fmt.Errorf("文件路径不能为空")
+	}
+	if gittransport.HasControlChars(s) {
+		return "", fmt.Errorf("文件路径不能包含控制字符")
+	}
+	if gittransport.IsUNCPath(s) {
+		return "", fmt.Errorf("禁止访问 UNC 网络共享路径")
+	}
+	if strings.HasPrefix(s, "-") {
+		return "", fmt.Errorf("文件路径不能以 - 开头")
+	}
+	abs, err := filepath.Abs(s)
+	if err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(abs)
+	if gittransport.IsUNCPath(clean) {
+		return "", fmt.Errorf("禁止访问 UNC 网络共享路径")
+	}
+	fi, err := os.Stat(util.LongPath(clean))
+	if err != nil {
+		return "", fmt.Errorf("文件不存在: %s", clean)
+	}
+	if fi.IsDir() {
+		return "", fmt.Errorf("路径是目录而非文件: %s", clean)
+	}
+	if realPath, err := filepath.EvalSymlinks(clean); err == nil && gittransport.IsUNCPath(realPath) {
+		return "", fmt.Errorf("禁止符号链接指向 UNC 网络共享路径")
+	}
+	return clean, nil
+}
+
+// RevealFileInExplorer 在系统文件管理器中定位并选中指定文件，绝不直接执行文件本身。
+func RevealFileInExplorer(filePath string) error {
+	cleanPath, err := ValidateLocalFilePath(filePath)
+	if err != nil {
+		return err
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		// Windows explorer 的 /select, 参数遇到未引号包裹的逗号会拆参，含逗号时安全退回打开父目录。
+		if strings.Contains(cleanPath, ",") {
+			return OpenDirInExplorer(filepath.Dir(cleanPath))
+		}
+		cmd = exec.Command("explorer", "/select,", cleanPath)
+	case "darwin":
+		cmd = exec.Command("open", "-R", cleanPath)
+	default:
+		cmd = exec.Command("xdg-open", filepath.Dir(cleanPath))
 	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
